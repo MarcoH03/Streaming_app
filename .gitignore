@@ -1,0 +1,5 @@
+server/data/
+server/bin/
+node_modules/
+.DS_Store
+*.tmp
