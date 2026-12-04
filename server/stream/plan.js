@@ -57,13 +57,14 @@ export function audioCopyable(a, caps) {
  * @param probe   normalized ffprobe result
  * @param opts    { audioIndex, burnIndex (bitmap subtitle stream to draw into the picture), caps }
  */
-export function planPlayback(probe, { audioIndex = null, burnIndex = null, caps = DEFAULT_CAPS, target = null } = {}) {
+export function planPlayback(probe, { audioIndex = null, burnIndex = null, caps = DEFAULT_CAPS, target = null, compat = false } = {}) {
   const v = probe.video;
   const audio = probe.audio.find(a => a.index === audioIndex) || probe.audio.find(a => a.default) || probe.audio[0] || null;
   if (!v) target = null;
-  const copyVideo = videoPlayable(v, caps) && burnIndex === null && !target;
+  // compat: the device didn't start the stream: rebuild picture and sound in the most standard form.
+  const copyVideo = videoPlayable(v, caps) && burnIndex === null && !target && !compat;
   // On a slow connection, surround sound is shrunk to stereo AAC as well.
-  const copyAudio = audioCopyable(audio, caps) && !(target && target.bitrate < 2_000_000 && audio?.codec !== 'aac');
+  const copyAudio = audioCopyable(audio, caps) && !(target && target.bitrate < 2_000_000 && audio?.codec !== 'aac') && !(compat && !(audio?.codec === 'aac' && audio.channels <= 2));
   const mp4 = /mp4|mov/.test(probe.container);
   const firstAudio = probe.audio[0] || null;
   const direct = mp4 && copyVideo && copyAudio && (!audio || audio === firstAudio);
@@ -74,5 +75,6 @@ export function planPlayback(probe, { audioIndex = null, burnIndex = null, caps 
     copyAudio,
     burnIndex,
     target,
+    stereo: compat || (!!target && target.bitrate < 2_000_000),
   };
 }

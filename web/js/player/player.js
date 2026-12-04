@@ -20,7 +20,8 @@ const NATIVE_HLS = !!probe.canPlayType('application/vnd.apple.mpegurl');
 /** What this device can decode, so the server only converts what it must. */
 function deviceCaps() {
   const MS = window.ManagedMediaSource || window.MediaSource;
-  const ok = t => (NATIVE_HLS ? !!probe.canPlayType(t) : !!MS?.isTypeSupported?.(t));
+  // canPlayType's "maybe" is a guess (Chrome says it for AC3 and then fails), so only trust a sure answer.
+  const ok = t => (MS?.isTypeSupported ? MS.isTypeSupported(t) : probe.canPlayType(t) === 'probably');
   return { hevc: ok('video/mp4; codecs="hvc1.1.6.L123.B0"'), ac3: ok('audio/mp4; codecs="ac-3"'), eac3: ok('audio/mp4; codecs="ec-3"') };
 }
 const CAPS = deviceCaps();
@@ -94,6 +95,7 @@ export function Player({ fileId, start = 0 }) {
   async function attach(url, seekRel) {
     const v = video.current;
     lastAttach.current = Date.now();
+    attachPos.current = seekRel;
     hls.current?.destroy();
     hls.current = null;
     if (url.includes('.m3u8') && !NATIVE_HLS) {
@@ -114,16 +116,21 @@ export function Player({ fileId, start = 0 }) {
   }
 
   /** (Re)start the stream at an absolute position with the given audio track / burned-in subtitle. */
-  async function load(at, aIdx, burn) {
+  async function load(at, aIdx, burn, { compat = session.current?.compat || false } = {}) {
     setLoading(true);
     setError(null);
+    clearTimeout(watchdog.current);
+    swapping.current = true; // the stream being replaced may report errors meanwhile: not ours
     try {
       const prev = session.current?.sessionId;
       stalls.current.settled = false;
+      started.current = false;
       const wanted = quality === 'auto' && autoCap.current ? autoCap.current : quality;
       const network = wanted === 'auto' ? await measureNetwork() : null;
-      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network });
-      session.current = { ...r, audioIndex: aIdx, burn };
+      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network, compat });
+      session.current = { ...r, audioIndex: aIdx, burn, compat };
+      const s = session.current;
+      watchdog.current = setTimeout(() => notStarted(s, at), compat ? 25_000 : 12_000);
       setStream(r);
       setReady(r.mode === 'direct' ? null : { from: r.offset, to: r.offset });
       setTime(at);
@@ -131,20 +138,73 @@ export function Player({ fileId, start = 0 }) {
     } catch (err) {
       setError(err.message);
       setLoading(false);
+    } finally {
+      swapping.current = false;
+    }
+  }
+
+  // ---------- a video that doesn't start ----------
+  // Apple's player can quietly refuse a stream that other browsers accept. If nothing plays after a while,
+  // tell the Mac what this device saw (it's printed in the Terminal) and retry with a rebuilt, standard stream.
+  const watchdog = useRef(null);
+  const started = useRef(false);     // true once the picture has really moved (a 'playing' event isn't proof)
+  const attachPos = useRef(0);
+  function onTime() {
+    const v = video.current;
+    if (!started.current && v && v.currentTime > attachPos.current + 0.3) { started.current = true; clearTimeout(watchdog.current); }
+    if (!dragging) setTime(abs());
+  }
+  useEffect(() => () => clearTimeout(watchdog.current), []);
+  function describeVideo() {
+    const v = video.current;
+    const b = v?.buffered;
+    const ranges = b ? Array.from({ length: b.length }, (_, i) => `${b.start(i).toFixed(1)}–${b.end(i).toFixed(1)}`).join(', ') : '';
+    return { readyState: v?.readyState, networkState: v?.networkState, currentTime: v?.currentTime?.toFixed(1),
+      error: v?.error ? `${v.error.code}${v.error.message ? ` ${v.error.message}` : ''}` : null, buffered: ranges };
+  }
+  function notStarted(s, at) {
+    const v = video.current;
+    if (started.current || session.current !== s || !v) return;
+    if (v.readyState >= 3 && v.paused && !v.error) return; // loaded fine, just waiting for a tap on Play
+    const report = { fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited: s.compat ? 25 : 12, ua: navigator.userAgent, video: describeVideo() };
+    if (!s.compat) {
+      api.report({ ...report, next: 'retrying with a compatible version' });
+      toast('Still loading… trying a more compatible version', 3500);
+      load(at, s.audioIndex ?? null, s.burn ?? null, { compat: true });
+    } else {
+      api.report({ ...report, next: 'gave up' });
+      setLoading(false);
+      setError('This video didn’t start on this device. The Terminal window on the Mac shows what happened.');
     }
   }
 
   // Swapping streams (quality, audio, seeking far) makes the <video> report an error for the stream being
   // thrown away. Only treat it as a failure if the video is still broken a moment later.
   const lastAttach = useRef(0);
+  const swapping = useRef(false);
   function onVideoError() {
     const v = video.current;
+    if (swapping.current) return;
     const failed = () => {
       if (!v.error || !session.current) return;
-      if (session.current.mode !== 'direct') recover(`video error ${v.error.code}`);
-      else setError('This video can’t be played on this device.');
+      const s = session.current;
+      const report = next => api.report({ fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited: 0, ua: navigator.userAgent, video: describeVideo(), next });
+      clearTimeout(watchdog.current);
+      if (started.current && s.mode !== 'direct') recover(`video error ${v.error.code}`); // a hiccup mid-film: same stream again
+      else if (!s.compat) {
+        // Refused before playing anything: this device doesn't accept the stream as it is.
+        report('retrying with a compatible version');
+        toast('Trying a more compatible version…', 3000);
+        load(abs(), s.audioIndex ?? null, s.burn ?? null, { compat: true });
+      } else {
+        report('gave up');
+        setLoading(false);
+        setError('This video can’t be played on this device. The Terminal window on the Mac shows what happened.');
+      }
     };
-    if (Date.now() - lastAttach.current < 2500) setTimeout(() => { if (v.error && v.readyState === 0) failed(); }, 2500);
+    // A new stream clears the old error, so one still there a moment later belongs to the current stream.
+    const s = session.current;
+    if (Date.now() - lastAttach.current < 2500) setTimeout(() => { if (v.error && session.current === s) failed(); }, 2500);
     else failed();
   }
 
@@ -432,7 +492,7 @@ export function Player({ fileId, start = 0 }) {
       <video ref=${video} playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"
         onPlay=${() => setPlaying(true)} onPause=${() => { setPlaying(false); saveProgress(); }}
         onWaiting=${onWaiting} onPlaying=${onPlayingNow} onCanPlay=${() => setLoading(false)}
-        onTimeUpdate=${() => !dragging && setTime(abs())} onEnded=${onEnded}
+        onTimeUpdate=${onTime} onEnded=${onEnded}
         onError=${onVideoError}></video>
 
       <div class=${'subs' + (local.get('subBox', false) ? ' boxed' : '')} style=${`--sub-size:${subSize}`} aria-live="polite">

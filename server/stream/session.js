@@ -14,6 +14,11 @@ const HLS_DIR = path.join(CACHE_DIR, 'hls');
 // Copied streams can only be cut at the file's own keyframes (often every ~10 s), so a longer target is fine.
 const SEGMENT_COPY = 4;
 const SEGMENT_CONVERT = 2;
+// HLS says a playlist's target duration (the longest segment) must never change, and Apple's player
+// stops when it does. ffmpeg raises it as longer segments appear (a film opening with quick cuts starts
+// at 5 and later needs 10), so the playlist always announces a fixed, generous value instead.
+const TARGET_COPY = 15;         // copied segments end on the file's keyframes: up to ~4 s + one keyframe gap
+const TARGET_CONVERT = 3;
 const AHEAD_PAUSE = 300;        // pause ffmpeg when 5 min ahead of the viewer…
 const AHEAD_RESUME = 180;       // …and resume at 3 min
 const KEEP_BEHIND = 600;        // delete segments more than 10 min behind
@@ -78,7 +83,7 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
   if (plan.audio) {
     args.push('-map', `0:${plan.audio.index}`);
     if (plan.copyAudio) args.push('-c:a', 'copy');
-    else if (plan.target && plan.target.bitrate < 2_000_000) args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2');
+    else if (plan.stereo) args.push('-c:a', 'aac', '-b:a', '160k', '-ac', '2');
     else args.push('-c:a', 'aac', '-b:a', plan.audio.channels > 2 ? '384k' : '192k', '-ac', String(Math.min(plan.audio.channels || 2, 6)));
   }
   args.push(
@@ -94,13 +99,19 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
 
 const segCount = playlist => (playlist.match(/#EXTINF/g) || []).length;
 
-async function waitForSegments(s, min = 2, timeout = 60_000) {
+/**
+ * Players treat a growing playlist like live TV and want at least three target durations of video
+ * listed before they start (Apple's rule; Chrome's built-in player fails with fewer). Wait for that.
+ */
+async function waitForSegments(s, timeout = 60_000) {
   const t0 = Date.now();
+  const need = 3 * s.target + 1;
   while (Date.now() - t0 < timeout) {
     if (s.error) throw new Error(s.error);
     try {
       const pl = fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8');
-      if (segCount(pl) >= min || pl.includes('#EXT-X-ENDLIST')) return;
+      const listed = [...pl.matchAll(/#EXTINF:([\d.]+)/g)].reduce((a, m) => a + Number(m[1]), 0);
+      if (listed >= need || pl.includes('#EXT-X-ENDLIST')) return;
     } catch { /* not written yet */ }
     if (s.done && !s.error) return;
     await new Promise(r => setTimeout(r, 150));
@@ -120,7 +131,8 @@ export async function startSession({ fileId, file, probe, plan, start = 0 }) {
   const segment = plan.copyVideo ? SEGMENT_COPY : SEGMENT_CONVERT;
   const args = await buildArgs({ file, probe, plan, start: offset, dir, segment });
   const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, segment, startedAt: Date.now(), paused: false, done: false, error: null, stderr: '' };
+  const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, segment, startedAt: Date.now(), name: path.basename(file), mode: plan.target ? 'convert' : plan.mode,
+    target: plan.copyVideo ? TARGET_COPY : TARGET_CONVERT, served: { playlist: 0, init: 0, segments: 0 }, paused: false, done: false, error: null, stderr: '' };
   proc.stderr.on('data', d => { s.stderr = (s.stderr + d).slice(-4000); });
   proc.on('error', err => { s.error = err.code === 'ENOENT' ? 'ffmpeg is not installed' : err.message; s.done = true; });
   proc.on('close', code => {
@@ -171,6 +183,10 @@ export function serveSessionFile(id, name, res) {
   if (name === 'index.m3u8') {
     let pl;
     try { pl = fs.readFileSync(file, 'utf8'); } catch { return false; }
+    s.served.playlist++;
+    const longest = Math.max(0, ...[...pl.matchAll(/#EXTINF:([\d.]+)/g)].map(x => Math.round(Number(x[1]))));
+    s.target = Math.max(s.target, longest);
+    pl = pl.replace(/#EXT-X-TARGETDURATION:\d+/, `#EXT-X-TARGETDURATION:${s.target}`);
     // Start at the beginning of the playlist, not at the "live" edge, while it's still growing.
     pl = pl.replace('#EXTM3U', '#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES');
     res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
@@ -178,7 +194,9 @@ export function serveSessionFile(id, name, res) {
     return true;
   }
   const m = name.match(/^seg(\d{5})/);
+  if (name === 'init.mp4') s.served.init++;
   if (m) {
+    s.served.segments++;
     s.lastSeg = Math.max(s.lastSeg, Number(m[1]));
     // Free space behind the viewer.
     const keep = Math.round(KEEP_BEHIND / s.segment);
@@ -213,6 +231,13 @@ setInterval(() => {
 
 export function stopAllSessions() {
   for (const id of [...sessions.keys()]) stopSession(id);
+}
+
+/** What the device has downloaded so far, for the "not playing" report in the Terminal. */
+export function sessionReport(id) {
+  const s = sessions.get(id);
+  if (!s) return null;
+  return { name: s.name, mode: s.mode, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
 }
 
 export const activeSessions = () => [...sessions.values()].map(s => ({ id: s.id, fileId: s.fileId, paused: s.paused, done: s.done }));
