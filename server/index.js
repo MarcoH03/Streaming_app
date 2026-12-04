@@ -1,0 +1,303 @@
+// Home Cinema server: run it on the computer your hard drive is plugged into, then open
+// http://<that-computer>.local:8484 on your iPhone, iPad or Mac.
+import http from 'node:http';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { settings, WEB_DIR, DATA_DIR } from './lib/config.js';
+import {
+  db, user, scan, scanState, matchItems, setMatch, libraryList, showDetail, movieDetail, mediaInfo,
+  saveProgress, setWatched, savePrefs, problemsView, libraryStats, filePath, isOnline,
+} from './lib/library.js';
+import { searchMeta } from './meta/index.js';
+import { planPlayback, DEFAULT_CAPS } from './stream/plan.js';
+import { startSession, stopSession, touchSession, serveSessionFile, stopAllSessions } from './stream/session.js';
+import { subtitleVtt } from './stream/subtitles.js';
+
+const VERSION = '0.1.0';
+const PORT = Number(process.env.PORT) || settings.data.port || 8484;
+
+// ---------- tiny router ----------
+
+const routes = [];
+const route = (method, pattern, handler) => {
+  const keys = [];
+  const re = new RegExp('^' + pattern.replace(/:(\w+)/g, (_, k) => { keys.push(k); return '([^/]+)'; }) + '$');
+  routes.push({ method, re, keys, handler });
+};
+
+class HttpError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+const notFound = (what = 'Not found') => { throw new HttpError(404, what); };
+
+function sendJson(res, status, data) {
+  const body = JSON.stringify(data);
+  res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
+  res.end(body);
+}
+
+async function readBody(req) {
+  const chunks = [];
+  let size = 0;
+  for await (const c of req) { size += c.length; if (size > 1e6) throw new HttpError(413, 'Too large'); chunks.push(c); }
+  if (!chunks.length) return {};
+  try { return JSON.parse(Buffer.concat(chunks).toString()); } catch { throw new HttpError(400, 'Invalid JSON'); }
+}
+
+// ---------- API ----------
+
+const publicSettings = () => {
+  const { tmdbKey, ...rest } = settings.data;
+  return { ...rest, hasTmdbKey: !!tmdbKey, tmdbKeyHint: tmdbKey ? `…${tmdbKey.slice(-4)}` : '' };
+};
+
+function lanAddresses() {
+  const out = [];
+  const host = os.hostname().replace(/\.local$/, '');
+  out.push(`http://${host}.local:${PORT}`);
+  for (const list of Object.values(os.networkInterfaces())) {
+    for (const a of list || []) if (a.family === 'IPv4' && !a.internal) out.push(`http://${a.address}:${PORT}`);
+  }
+  return out;
+}
+
+route('GET', '/api/status', () => ({
+  version: VERSION,
+  scan: scanState,
+  lastScan: db.data.lastScan,
+  libraries: libraryStats(),
+  settings: publicSettings(),
+  addresses: lanAddresses(),
+  platform: process.platform,
+}));
+
+route('GET', '/api/library', () => libraryList());
+route('GET', '/api/shows/:id', async ({ id }) => (await showDetail(id)) || notFound());
+route('GET', '/api/movies/:id', async ({ id }) => (await movieDetail(id)) || notFound());
+route('GET', '/api/media/:id', async ({ id }) => (await mediaInfo(id)) || notFound());
+route('GET', '/api/problems', () => problemsView());
+
+route('POST', '/api/play', async (_, body) => {
+  const f = db.data.files[body.fileId] || notFound('File not found');
+  if (!isOnline(f.libId)) throw new HttpError(409, 'The drive with this file isn’t connected.');
+  if (!f.probe || f.probe.error) throw new HttpError(409, f.probe?.error || 'This file hasn’t been read yet. Try again after the scan.');
+  if (body.previous) stopSession(body.previous);
+  const caps = { ...DEFAULT_CAPS, ...(body.caps || {}) };
+  let burnIndex = null;
+  if (body.burnSubtitle) {
+    const s = f.probe.subtitles.find(x => `e${x.index}` === body.burnSubtitle);
+    if (s && !s.text) burnIndex = s.index;
+  }
+  const plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps });
+  if (plan.mode === 'direct' && !body.forceHls) {
+    return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, audioIndex: plan.audio?.index ?? null };
+  }
+  const s = await startSession({ fileId: f.id, file: filePath(f), probe: f.probe, plan, start: Math.max(0, Number(body.start) || 0) });
+  return { mode: plan.mode, url: s.url, offset: s.offset, sessionId: s.id, audioIndex: plan.audio?.index ?? null };
+});
+
+route('POST', '/api/sessions/:id/ping', ({ id }) => touchSession(id));
+route('DELETE', '/api/sessions/:id', ({ id }) => { stopSession(id); return { ok: true }; });
+
+route('POST', '/api/progress', (_, body) => {
+  if (body.sessionId) touchSession(body.sessionId);
+  return { progress: saveProgress(body.fileId, body) };
+});
+route('POST', '/api/watched', (_, body) => { setWatched(body.fileIds || [], !!body.watched); return { ok: true }; });
+route('POST', '/api/prefs/:itemId', ({ itemId }, body) => {
+  const p = {};
+  if ('audioLang' in body) p.audioLang = String(body.audioLang || '');
+  if ('subtitleLang' in body) p.subtitleLang = String(body.subtitleLang || '');
+  savePrefs(itemId, p);
+  return { ok: true };
+});
+
+route('GET', '/api/settings', () => publicSettings());
+route('PUT', '/api/settings', async (_, body) => {
+  const s = settings.data;
+  const before = { key: s.tmdbKey, lang: s.language };
+  for (const k of ['language', 'audioLanguage', 'subtitleLanguage', 'subtitleMode']) if (typeof body[k] === 'string') s[k] = body[k];
+  if (typeof body.tmdbKey === 'string') s.tmdbKey = body.tmdbKey.trim();
+  if (Number.isFinite(body.rescanMinutes)) s.rescanMinutes = Math.max(0, body.rescanMinutes);
+  settings.saveNow();
+  scheduleRescan();
+  if ((before.key !== s.tmdbKey || before.lang !== s.language) && !scanState.running) {
+    // New provider or language: re-match and fetch metadata in the background.
+    scanState.running = true;
+    matchItems().finally(() => { scanState.running = false; scanState.phase = ''; });
+  }
+  return publicSettings();
+});
+
+route('POST', '/api/libraries', (_, body) => {
+  const p = String(body.path || '').trim();
+  if (!p || !fs.existsSync(p) || !fs.statSync(p).isDirectory()) throw new HttpError(400, 'That folder doesn’t exist.');
+  if (!['shows', 'movies'].includes(body.type)) throw new HttpError(400, 'Type must be shows or movies.');
+  const lib = { id: crypto.randomBytes(4).toString('hex'), name: String(body.name || path.basename(p)).trim(), type: body.type, path: p };
+  settings.data.libraries.push(lib);
+  settings.saveNow();
+  scan();
+  return lib;
+});
+route('DELETE', '/api/libraries/:id', ({ id }) => {
+  settings.data.libraries = settings.data.libraries.filter(l => l.id !== id);
+  settings.saveNow();
+  for (const f of Object.values(db.data.files)) if (f.libId === id) delete db.data.files[f.id];
+  for (const i of Object.values(db.data.items)) if (i.libId === id) delete db.data.items[i.id];
+  db.save();
+  return { ok: true };
+});
+
+/** Folder browser for picking library folders (starts at /Volumes on a Mac, where external drives appear). */
+route('GET', '/api/fs', (_, __, url) => {
+  const start = process.platform === 'darwin' ? '/Volumes' : os.homedir();
+  const dir = path.resolve(url.searchParams.get('path') || start);
+  let entries = [];
+  try {
+    entries = fs.readdirSync(dir, { withFileTypes: true })
+      .filter(e => e.isDirectory() && !e.name.startsWith('.'))
+      .map(e => ({ name: e.name, path: path.join(dir, e.name) }))
+      .sort((a, b) => a.name.localeCompare(b.name));
+  } catch (err) {
+    throw new HttpError(400, `Can’t open ${dir}: ${err.code || err.message}`);
+  }
+  const parent = path.dirname(dir);
+  return { path: dir, parent: parent !== dir ? parent : null, entries, shortcuts: [start, os.homedir()].filter((v, i, a) => a.indexOf(v) === i) };
+});
+
+route('POST', '/api/scan', (_, body) => { scan({ refreshMeta: !!body.refreshMeta }); return { started: true }; });
+
+route('GET', '/api/search-meta', async (_, __, url) => {
+  const type = url.searchParams.get('type') === 'movie' ? 'movie' : 'show';
+  const q = url.searchParams.get('q') || '';
+  const year = Number(url.searchParams.get('year')) || null;
+  return { results: q ? await searchMeta(type, q, year) : [] };
+});
+route('POST', '/api/items/:id/match', async ({ id }, body) => {
+  await setMatch(id, body.skip ? null : body);
+  return { ok: true };
+});
+
+// ---------- files ----------
+
+const MIME = {
+  '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8', '.json': 'application/json', '.webmanifest': 'application/manifest+json',
+  '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon', '.vtt': 'text/vtt; charset=utf-8',
+  '.mp4': 'video/mp4', '.m4v': 'video/mp4', '.mov': 'video/quicktime', '.mkv': 'video/x-matroska',
+};
+
+/** Send a file, honouring Range requests (Safari needs them to play and seek videos). */
+function sendFile(req, res, file, { cache = 'no-cache' } = {}) {
+  let stat;
+  try { stat = fs.statSync(file); } catch { return false; }
+  if (!stat.isFile()) return false;
+  const type = MIME[path.extname(file).toLowerCase()] || 'application/octet-stream';
+  const range = req.headers.range?.match(/bytes=(\d*)-(\d*)/);
+  if (range) {
+    let start = range[1] ? Number(range[1]) : stat.size - Number(range[2]);
+    let end = range[1] && range[2] ? Number(range[2]) : stat.size - 1;
+    start = Math.max(0, start); end = Math.min(end, stat.size - 1);
+    if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }); res.end(); return true; }
+    res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': cache });
+    if (req.method === 'HEAD') res.end(); else fs.createReadStream(file, { start, end }).pipe(res);
+    return true;
+  }
+  res.writeHead(200, { 'Content-Type': type, 'Content-Length': stat.size, 'Accept-Ranges': 'bytes', 'Cache-Control': cache });
+  if (req.method === 'HEAD') res.end(); else fs.createReadStream(file).pipe(res);
+  return true;
+}
+
+async function serveSubtitle(req, res, fileId, subId) {
+  const f = db.data.files[fileId] || notFound();
+  const video = filePath(f);
+  let src;
+  if (subId.startsWith('x')) {
+    const s = f.subs[Number(subId.slice(1))] || notFound();
+    const lib = settings.data.libraries.find(l => l.id === f.libId);
+    src = { external: path.join(lib.path, ...s.rel.split('/')), key: subId, fileId, mtime: f.mtime };
+  } else {
+    const idx = Number(subId.slice(1));
+    const s = f.probe?.subtitles?.find(x => x.index === idx);
+    if (!s) notFound();
+    if (!s.text) throw new HttpError(415, 'Picture-based subtitles can’t be converted to text.');
+    src = { video, embeddedIndex: idx, fileId, mtime: f.mtime };
+  }
+  const out = await subtitleVtt(src);
+  sendFile(req, res, out, { cache: 'private, max-age=86400' });
+}
+
+function serveStatic(req, res, pathname) {
+  let rel = decodeURIComponent(pathname);
+  if (rel === '/' || !path.extname(rel)) rel = '/index.html';
+  const file = path.join(WEB_DIR, path.normalize(rel).replace(/^(\.\.[/\\])+/, ''));
+  if (!file.startsWith(WEB_DIR)) return false;
+  return sendFile(req, res, file, { cache: rel.includes('/vendor/') ? 'public, max-age=604800' : 'no-cache' });
+}
+
+// ---------- server ----------
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://localhost');
+  const p = url.pathname;
+  try {
+    let m;
+    if ((m = p.match(/^\/stream\/([a-f0-9]+)\/([\w.]+)$/))) {
+      if (!serveSessionFile(m[1], m[2], res)) { res.writeHead(404); res.end(); }
+      return;
+    }
+    if ((m = p.match(/^\/api\/files\/(\w+)\/raw$/))) {
+      const f = db.data.files[m[1]];
+      if (!f || !sendFile(req, res, filePath(f))) { res.writeHead(404); res.end(); }
+      return;
+    }
+    if ((m = p.match(/^\/api\/subs\/(\w+)\/([ex]\d+)\.vtt$/))) {
+      await serveSubtitle(req, res, m[1], m[2]);
+      return;
+    }
+    if (p.startsWith('/api/')) {
+      for (const r of routes) {
+        if (r.method !== req.method) continue;
+        const mm = p.match(r.re);
+        if (!mm) continue;
+        const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(mm[i + 1])]));
+        const body = ['POST', 'PUT'].includes(req.method) ? await readBody(req) : {};
+        sendJson(res, 200, await r.handler(params, body, url));
+        return;
+      }
+      throw new HttpError(404, 'Unknown API route');
+    }
+    if ((req.method === 'GET' || req.method === 'HEAD') && serveStatic(req, res, p)) return;
+    res.writeHead(404); res.end('Not found');
+  } catch (err) {
+    const status = err.status || 500;
+    if (status === 500) console.error(err);
+    if (!res.headersSent) sendJson(res, status, { error: err.message });
+    else res.end();
+  }
+});
+
+let rescanTimer;
+function scheduleRescan() {
+  clearInterval(rescanTimer);
+  const mins = settings.data.rescanMinutes;
+  if (mins > 0) rescanTimer = setInterval(() => scan(), mins * 60e3);
+}
+
+server.listen(PORT, '0.0.0.0', () => {
+  console.log(`\n  Home Cinema ${VERSION} is running.`);
+  console.log(`  Data folder: ${DATA_DIR}`);
+  console.log('  Open it on your devices at:');
+  for (const a of lanAddresses()) console.log(`    ${a}`);
+  console.log('');
+  scheduleRescan();
+  if (settings.data.libraries.length) scan();
+});
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    stopAllSessions();
+    try { db.saveNow(); user.saveNow(); } catch { /* ignore */ }
+    process.exit(0);
+  });
+}

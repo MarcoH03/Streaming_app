@@ -1,0 +1,209 @@
+// HLS sessions: one ffmpeg process per player that writes 4-second segments into a temp folder.
+// Seeking past what's been produced starts a new session at that time (the app handles that).
+// ffmpeg is paused when it's far ahead of the viewer, and old segments are deleted, so a 2-hour
+// Blu-ray never fills your disk.
+import fs from 'node:fs';
+import path from 'node:path';
+import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
+import { CACHE_DIR } from '../lib/config.js';
+import { run, FFMPEG, FFPROBE, videoEncoder } from '../lib/run.js';
+
+const HLS_DIR = path.join(CACHE_DIR, 'hls');
+const SEGMENT = 4;              // seconds per segment
+const AHEAD_PAUSE = 75;         // pause ffmpeg when 5 min ahead of the viewer…
+const AHEAD_RESUME = 45;        // …and resume at 3 min
+const KEEP_BEHIND = 150;        // delete segments more than 10 min behind
+const IDLE_MS = 120_000;        // end sessions nobody has touched for 2 min
+
+const sessions = new Map();
+
+fs.rmSync(HLS_DIR, { recursive: true, force: true });
+
+/** Timestamp of the last keyframe at or before `t`, so a copied stream starts exactly where we say. */
+async function keyframeBefore(file, streamIndex, t) {
+  const from = Math.max(0, t - 30);
+  try {
+    const out = (await run(FFPROBE, [
+      '-v', 'error', '-select_streams', String(streamIndex), '-read_intervals', `${from}%${t + 0.05}`,
+      '-show_entries', 'packet=pts_time,flags', '-of', 'csv=p=0', file,
+    ], { timeout: 20_000 })).toString();
+    let best = null;
+    for (const line of out.split('\n')) {
+      const [pts, flags] = line.split(',');
+      const x = Number(pts);
+      if (flags?.includes('K') && Number.isFinite(x) && x <= t + 0.05 && (best === null || x > best)) best = x;
+    }
+    return best;
+  } catch { return null; }
+}
+
+function bitrateFor(height) {
+  if (height <= 576) return 2_500_000;
+  if (height <= 720) return 5_000_000;
+  return 10_000_000;
+}
+
+async function buildArgs({ file, probe, plan, start, dir }) {
+  const v = probe.video;
+  const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
+  if (start > 0) args.push('-ss', start.toFixed(3));
+  args.push('-i', file);
+
+  if (v) {
+    if (plan.copyVideo) {
+      args.push('-map', `0:${v.index}`, '-c:v', 'copy');
+      if (v.codec === 'hevc') args.push('-tag:v', 'hvc1');
+    } else {
+      const filters = [];
+      if (v.interlaced) filters.push('yadif');
+      filters.push("scale=-2:'min(ih,1080)'", 'format=yuv420p');
+      if (plan.burnIndex !== null) {
+        // Picture subtitles (Blu-ray PGS / DVD) drawn onto the video, scaled to the video's size.
+        args.push('-filter_complex', `[0:${plan.burnIndex}]scale=${v.width}:${v.height}[s];[0:${v.index}][s]overlay=eof_action=pass,${filters.join(',')}[v]`, '-map', '[v]');
+      } else {
+        args.push('-map', `0:${v.index}`, '-vf', filters.join(','));
+      }
+      const br = bitrateFor(Math.min(v.height || 1080, 1080));
+      const enc = await videoEncoder();
+      if (enc === 'h264_videotoolbox') args.push('-c:v', 'h264_videotoolbox', '-b:v', String(br), '-maxrate', String(br * 1.5), '-profile:v', 'high');
+      else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', String(br), '-bufsize', String(br * 2), '-profile:v', 'high');
+      args.push('-force_key_frames', `expr:gte(t,n_forced*${SEGMENT})`);
+    }
+  }
+  if (plan.audio) {
+    args.push('-map', `0:${plan.audio.index}`);
+    if (plan.copyAudio) args.push('-c:a', 'copy');
+    else args.push('-c:a', 'aac', '-b:a', plan.audio.channels > 2 ? '384k' : '192k', '-ac', String(Math.min(plan.audio.channels || 2, 6)));
+  }
+  args.push(
+    '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-max_muxing_queue_size', '4096',
+    '-f', 'hls', '-hls_time', String(SEGMENT), '-hls_list_size', '0', '-hls_playlist_type', 'event',
+    '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4',
+    '-hls_flags', 'independent_segments+temp_file',
+    '-hls_segment_filename', path.join(dir, 'seg%05d.m4s'),
+    path.join(dir, 'index.m3u8'),
+  );
+  return args;
+}
+
+const segCount = playlist => (playlist.match(/#EXTINF/g) || []).length;
+
+async function waitForSegments(s, min = 2, timeout = 60_000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < timeout) {
+    if (s.error) throw new Error(s.error);
+    try {
+      const pl = fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8');
+      if (segCount(pl) >= min || pl.includes('#EXT-X-ENDLIST')) return;
+    } catch { /* not written yet */ }
+    if (s.done && !s.error) return;
+    await new Promise(r => setTimeout(r, 150));
+  }
+  throw new Error('The stream took too long to start');
+}
+
+export async function startSession({ fileId, file, probe, plan, start = 0 }) {
+  let offset = start;
+  if (start > 0 && plan.copyVideo && probe.video) {
+    const k = await keyframeBefore(file, probe.video.index, start);
+    if (k !== null) offset = k;
+  }
+  const id = crypto.randomBytes(8).toString('hex');
+  const dir = path.join(HLS_DIR, id);
+  fs.mkdirSync(dir, { recursive: true });
+  const args = await buildArgs({ file, probe, plan, start: offset, dir });
+  const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'] });
+  const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, paused: false, done: false, error: null, stderr: '' };
+  proc.stderr.on('data', d => { s.stderr = (s.stderr + d).slice(-4000); });
+  proc.on('error', err => { s.error = err.code === 'ENOENT' ? 'ffmpeg is not installed' : err.message; s.done = true; });
+  proc.on('close', code => {
+    s.done = true;
+    if (code && !s.killed) s.error = `ffmpeg failed: ${s.stderr.trim().split('\n').slice(-2).join(' ') || `exit ${code}`}`;
+  });
+  sessions.set(id, s);
+  try {
+    await waitForSegments(s);
+  } catch (err) {
+    stopSession(id);
+    throw err;
+  }
+  return { id, offset, mode: plan.mode, url: `/stream/${id}/index.m3u8` };
+}
+
+export function stopSession(id) {
+  const s = sessions.get(id);
+  if (!s) return;
+  sessions.delete(id);
+  s.killed = true;
+  if (!s.done) { try { s.proc.kill('SIGCONT'); s.proc.kill('SIGKILL'); } catch { /* already gone */ } }
+  fs.rm(s.dir, { recursive: true, force: true }, () => {});
+}
+
+/** Keeps a session alive and says which part (seconds from the session start) can be played right now. */
+export function touchSession(id) {
+  const s = sessions.get(id);
+  if (!s) return { alive: false };
+  s.lastAccess = Date.now();
+  let durations = [];
+  try {
+    durations = [...fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8').matchAll(/#EXTINF:([\d.]+)/g)].map(m => Number(m[1]));
+  } catch { /* not written yet */ }
+  const firstKept = Math.max(0, s.lastSeg - KEEP_BEHIND);
+  const sum = arr => arr.reduce((a, b) => a + b, 0);
+  return { alive: true, from: sum(durations.slice(0, firstKept)), to: sum(durations), done: s.done && !s.error };
+}
+
+/** Serve index.m3u8 / init.mp4 / segNNNNN.m4s of a session. Returns false if not found. */
+export function serveSessionFile(id, name, res) {
+  const s = sessions.get(id);
+  if (!s || !/^(index\.m3u8|init\.mp4|seg\d{5}\.m4s)$/.test(name)) return false;
+  s.lastAccess = Date.now();
+  const file = path.join(s.dir, name);
+  if (name === 'index.m3u8') {
+    let pl;
+    try { pl = fs.readFileSync(file, 'utf8'); } catch { return false; }
+    // Start at the beginning of the playlist, not at the "live" edge, while it's still growing.
+    pl = pl.replace('#EXTM3U', '#EXTM3U\n#EXT-X-START:TIME-OFFSET=0,PRECISE=YES');
+    res.writeHead(200, { 'Content-Type': 'application/vnd.apple.mpegurl', 'Cache-Control': 'no-store' });
+    res.end(pl);
+    return true;
+  }
+  const m = name.match(/^seg(\d{5})/);
+  if (m) {
+    s.lastSeg = Math.max(s.lastSeg, Number(m[1]));
+    // Free space behind the viewer.
+    for (let n = s.lastSeg - KEEP_BEHIND - 20; n < s.lastSeg - KEEP_BEHIND; n++) {
+      if (n >= 0) fs.rm(path.join(s.dir, `seg${String(n).padStart(5, '0')}.m4s`), { force: true }, () => {});
+    }
+  }
+  let stat;
+  try { stat = fs.statSync(file); } catch { return false; }
+  res.writeHead(200, {
+    'Content-Type': name.endsWith('.mp4') || name.endsWith('.m4s') ? 'video/mp4' : 'application/octet-stream',
+    'Content-Length': stat.size,
+    'Cache-Control': 'no-store',
+  });
+  fs.createReadStream(file).pipe(res);
+  return true;
+}
+
+// Housekeeping: throttle ffmpeg and end abandoned sessions.
+setInterval(() => {
+  const now = Date.now();
+  for (const s of sessions.values()) {
+    if (now - s.lastAccess > IDLE_MS) { stopSession(s.id); continue; }
+    if (s.done) continue;
+    let produced = 0;
+    try { produced = segCount(fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8')); } catch { continue; }
+    const ahead = produced - s.lastSeg;
+    if (!s.paused && ahead > AHEAD_PAUSE) { s.proc.kill('SIGSTOP'); s.paused = true; }
+    else if (s.paused && ahead < AHEAD_RESUME) { s.proc.kill('SIGCONT'); s.paused = false; }
+  }
+}, 2000).unref();
+
+export function stopAllSessions() {
+  for (const id of [...sessions.keys()]) stopSession(id);
+}
+
+export const activeSessions = () => [...sessions.values()].map(s => ({ id: s.id, fileId: s.fileId, paused: s.paused, done: s.done }));
