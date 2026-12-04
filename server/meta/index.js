@@ -21,17 +21,33 @@ export async function searchMeta(type, query, year) {
 
 const norm = s => (s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/&/g, 'and').replace(/[^a-z0-9]+/g, '');
 
-/** Best search result for a title: an exact title and year beat the provider's own ranking. */
-export function pickBest(results, title, year) {
-  let best = null, bestScore = -Infinity;
-  results.slice(0, 10).forEach((r, i) => {
-    let score = -i * 0.5;
-    if (norm(r.title) === norm(title)) score += 3;
+/** Score search results against the names we have: exact title (or original title), year and the provider's relevance. */
+function rankAll(results, names, year) {
+  const wanted = new Set(names.filter(Boolean).map(norm));
+  return results.slice(0, 10).map((r, i) => {
+    const exact = wanted.has(norm(r.title)) || (!!r.originalTitle && wanted.has(norm(r.originalTitle)));
+    let score = -i * 0.5 + (exact ? 3 : 0) + (r.relevance || 0) * 2;
     if (year && r.year === year) score += 3;
     else if (year && r.year && Math.abs(r.year - year) === 1) score += 1;
-    if (score > bestScore) { best = r; bestScore = score; }
+    return { result: r, score, exact };
   });
-  return best;
+}
+
+export function pickBest(results, title, year) {
+  return rankAll(results, [title], year).sort((a, b) => b.score - a.score)[0]?.result || null;
+}
+
+/**
+ * Share of the episodes we own that exist in a show's episode list (1 when there is nothing to compare).
+ * @param owned [{ season, episode, absolute }]
+ */
+export function coverage(meta, owned) {
+  const mine = owned.filter(o => o.season !== 0);
+  if (!mine.length || !meta?.episodes?.length) return 1;
+  const keys = new Set(meta.episodes.map(e => `${e.season}:${e.number}`));
+  const regular = meta.episodes.filter(e => e.season > 0).length;
+  const fits = mine.filter(o => (o.season != null ? keys.has(`${o.season}:${o.episode}`) : o.absolute <= regular)).length;
+  return fits / mine.length;
 }
 
 /** Turn a folder hint like {tvdb-81189} into a match for the active provider. */
@@ -51,14 +67,49 @@ async function resolveHint(type, hint) {
   return null;
 }
 
-/** Find the metadata entry for a library item ({ type, title, year, hint }). */
-export async function autoMatch(item) {
+/**
+ * Find the metadata entry for a library item ({ type, title, altTitles, year, hint }).
+ * owned: the episodes on disk, used to tell apart shows with the same name (the 2005 cartoon from the 2024 remake).
+ * Returns null, or throws with a reason worth showing when the candidates don't fit.
+ */
+export async function autoMatch(item, owned = []) {
   const viaHint = await resolveHint(item.type, item.hint).catch(() => null);
   if (viaHint) return { ...viaHint, auto: true };
   if (!providerFor(item.type)) return null;
-  const results = await searchMeta(item.type, item.title, item.year);
-  const best = pickBest(results, item.title, item.year);
-  return best ? { provider: best.provider, id: best.id, auto: true } : null;
+
+  // Folder name first, then titles written in the file names ("shingueki" → "Shingeki no Kyojin").
+  const names = [item.title, ...(item.altTitles || [])].filter(Boolean);
+  const pool = new Map();
+  for (const name of names) {
+    for (const r of rankAll(await searchMeta(item.type, name, item.year), names, item.year)) {
+      if (!pool.has(r.result.id) || pool.get(r.result.id).score < r.score) pool.set(r.result.id, r);
+    }
+    if ([...pool.values()].some(r => r.exact)) break;
+  }
+  const ranked = [...pool.values()].sort((a, b) => b.score - a.score);
+  if (!ranked.length) return null;
+  const asMatch = r => ({ provider: r.result.provider, id: r.result.id });
+  if (item.type !== 'show' || !owned.length) return { ...asMatch(ranked[0]), auto: true };
+
+  // Check the episode list: the right show has the seasons and episodes we have.
+  const fitOf = async r => coverage(await getMeta('show', asMatch(r)).catch(() => null), owned);
+  let closest = null;
+  for (const r of ranked.slice(0, 4)) {
+    const fit = await fitOf(r);
+    if (fit >= 0.7) return { ...asMatch(r), auto: true };
+    if (!closest || fit > closest.fit) closest = { r, fit };
+  }
+  // A foreign or misspelled name can land on a remake: shows sharing the candidate's own title are worth a look.
+  const sibling = ranked[0].result.title;
+  if (!names.some(n => norm(n) === norm(sibling))) {
+    const tried = new Set(ranked.slice(0, 4).map(r => r.result.id));
+    for (const r of rankAll(await searchMeta(item.type, sibling, item.year), [sibling], item.year).slice(0, 4)) {
+      if (tried.has(r.result.id)) continue;
+      if (await fitOf(r) >= 0.7) return { ...asMatch(r), auto: true };
+    }
+  }
+  if (closest.fit >= 0.5) return { ...asMatch(closest.r), auto: true };
+  throw new Error(`Closest was “${ranked[0].result.title}”${ranked[0].result.year ? ` (${ranked[0].result.year})` : ''}, but your episodes don't fit it`);
 }
 
 function cacheFile(type, match) {

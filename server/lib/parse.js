@@ -57,15 +57,37 @@ export function cleanTitle(raw) {
   return { title: s, year };
 }
 
-const SEASON_DIR = /^(?:season|series|temporada|saison|staffel|stagione|seizoen|sezon|s)[\s._-]*(\d{1,3})(?!\d)/i;
+const SEASON_WORDS = 'season|series|temporada|saison|staffel|stagione|seizoen|sezon|libro|book';
+const SEASON_DIR = new RegExp(`^(?:${SEASON_WORDS})[\\s._-]*(\\d{1,3})(?!\\d)`, 'i');
+const SEASON_ANYWHERE = new RegExp(`(?:^|[^a-z])(?:season|temporada|saison|staffel|stagione|libro|book)[\\s._-]*(\\d{1,3})(?!\\d)`, 'i');
+// "1ra Temporada", "2da temporada", "4th Season", "3ª Temporada"
+const ORDINAL_SEASON = /(?:^|[^a-z0-9])(\d{1,2})\s*(?:st|nd|rd|th|ra|da|ta|era|ma|na|va|º|ª|°|a)?\.?\s*(?:temporada|season|saison|staffel)(?![a-z])/i;
+// "S1", "T2" alone, or at the end: "Seinfeld S1", "You T1 (10 Cap)"
+const SHORT_SEASON = /(?:^|[\s._-])[st](\d{1,2})$/i;
 const SPECIALS_DIR = /^(?:specials?|especiale?s|season[\s._-]*0+|temporada[\s._-]*0+|ovas?|oads?)$/i;
+const stripGroups = s => s.replace(/\[[^\]]*\]|\([^)]*\)|\{[^}]*\}/g, ' ').replace(/\s+/g, ' ').trim();
 
-/** "Season 01" → 1, "Temporada 2" → 2, "Specials" → 0, otherwise null. */
+/** "Season 01", "Temporada 2", "Seinfeld S3", "Dexter (season 1)", "1ra Temporada", "Libro 1 (Agua)" → number; "Specials" → 0; else null. */
 export function parseSeasonDir(name) {
   const n = name.trim();
   if (SPECIALS_DIR.test(n)) return 0;
-  const m = n.match(SEASON_DIR);
+  const m = n.match(SEASON_DIR) || n.match(SEASON_ANYWHERE) || n.match(ORDINAL_SEASON) || stripGroups(n).match(SHORT_SEASON);
   return m ? Number(m[1]) : null;
+}
+
+/**
+ * A show folder may carry the season too ("Star Wars Rebels S1", "You T1 (10 Cap)").
+ * Returns { title, season }: title is '' for a plain season folder ("Season 1"), season is null when there's none.
+ */
+export function splitShowFolder(name) {
+  const season = parseSeasonDir(name);
+  if (season === null) return { title: name, season: null };
+  let rest = name
+    .replace(/[[(][^\])]*(?:season|temporada|cap|ep|episod)[^\])]*[\])]/gi, ' ')
+    .replace(new RegExp(`(?:^|[^a-z])(?:${SEASON_WORDS})[\\s._-]*\\d{1,3}(?!\\d)`, 'gi'), ' ')
+    .replace(/(?:^|[^a-z0-9])\d{1,2}\s*(?:st|nd|rd|th|ra|da|ta|era|ma|na|va|º|ª|°|a)?\.?\s*(?:temporada|season|saison|staffel)(?![a-z])/gi, ' ');
+  rest = stripGroups(rest).replace(SHORT_SEASON, '').trim();
+  return { title: cleanTitle(rest).title, season };
 }
 
 const range = (a, b) => {
@@ -98,8 +120,11 @@ export function parseEpisodeMarker(name) {
     const first = Number(m[2]);
     return { season: Number(m[1]), episodes: m[3] ? range(first, Number(m[3])) : [first], absolute: null, index: m.index };
   }
-  // "Season 1 Episode 3", "Temporada 1 Capitulo 3"
-  m = name.match(/(?:season|temporada|saison|staffel)[\s._-]*(\d{1,2})[\s._-]*(?:-\s*)?(?:episode|episodio|ep|cap[ií]tulo|cap|[ée]pisode|folge)[\s._-]*(\d{1,4})(?!\d)/i);
+  // "Season 1 Episode 3", "Temporada 1 Capitulo 3", "Season_3_E04"
+  m = name.match(/(?:season|temporada|saison|staffel)[\s._-]*(\d{1,2})[\s._-]*(?:-\s*)?(?:episode|episodio|ep|e|cap[ií]tulo|cap|[ée]pisode|folge)[\s._-]*(\d{1,4})(?!\d)/i);
+  if (m) return { season: Number(m[1]), episodes: [Number(m[2])], absolute: null, index: m.index };
+  // "Show S1 - 01" (season, then anime-style episode number)
+  m = name.match(/(?:^|[\s._-])s(\d{1,2})\s+-\s+(\d{1,4})(?:v\d)?(?=$|[\s[(._])/i);
   if (m) return { season: Number(m[1]), episodes: [Number(m[2])], absolute: null, index: m.index };
   // Spanish releases: "Cap.102" = season 1 episode 2, "Cap.1012" = season 10 episode 12
   m = name.match(/(?:^|[^a-z])cap\.?\s?(\d{1,2})(\d{2})(?!\d)/i);
@@ -130,10 +155,15 @@ export function parseShowFile(rel) {
   const file = parts.pop();
   const base = stripExt(file);
 
-  // Show folder = first folder under the root, unless that folder is itself a season folder.
-  let showFolder = parts.length && parseSeasonDir(parts[0]) === null ? parts[0] : null;
-  // Season from the closest folder that looks like one ("Show/Season 2/Disc 1/…" works too).
+  // Show folder = first folder under the root, unless that folder is only a season folder.
+  // "Star Wars Rebels S1" is both: show "Star Wars Rebels", season 1.
+  let showFolder = null;
   let folderSeason = null;
+  if (parts.length) {
+    const split = splitShowFolder(parts[0]);
+    if (split.title) { showFolder = split.season === null ? parts[0] : split.title; folderSeason = split.season; }
+  }
+  // Season from the closest folder below it that looks like one ("Show/Season 2/Disc 1/…" works too).
   for (let i = parts.length - 1; i >= (showFolder ? 1 : 0); i--) {
     const s = parseSeasonDir(parts[i]);
     if (s !== null) { folderSeason = s; break; }
@@ -157,20 +187,31 @@ export function parseShowFile(rel) {
   // A bare trailing/leading number with no show folder isn't enough to go on.
   if (!showFolder && season === null && (marker.leading || marker.index <= 0)) return null;
 
-  let showName = showFolder;
-  if (!showName) {
-    showName = base.slice(0, Math.max(0, marker.index)).replace(/[\s._-]+$/, '');
-    if (!showName) return null;
-  }
+  // The name in the file ("Shingeki no Kyojin - 01") is a second chance to match when the folder
+  // name doesn't find anything ("shingueki").
+  const fromFile = cleanTitle(base.slice(0, Math.max(0, marker.index)).replace(/[\s._-]+$/, '')).title
+    .replace(SEASON_TAIL, '').replace(/^(?:libro|book|season|temporada)\b.*$/i, '');
+  const showName = showFolder || fromFile;
+  if (!showName) return null;
   const { title, year } = cleanTitle(showName);
   if (!title) return null;
   return {
-    show: { folder: showFolder || title, title, year, hint: parseIdHint(showFolder || base) },
+    show: { folder: showFolder || title, title, year, hint: parseIdHint(parts[0] || base), altTitle: altOf(fromFile, title) },
     season,
     episodes,
     absolute: season === null ? absolute : null,
   };
 }
+
+/** A second title worth searching for: not a disc-ripper name like "title_t00" or a bare number. */
+const JUNK_TITLE = /^(?:title|track|t|video|movie|main|feature|episode|ep|disc|dvd|bd|vts)?[\s_]*t?\d*$/i;
+const altOf = (alt, main) => (alt && alt.length > 1 && !JUNK_TITLE.test(alt) && alt.toLowerCase() !== (main || '').toLowerCase() ? alt : null);
+
+/** "… 2nd", "… Season 3", "… Seaon 3", "… The Final Season - Kanketsu-hen", "… Parte 3 Temporada 4" after a show name. */
+const SEASON_TAIL = /[\s._-]+(?:\d+(?:st|nd|rd|th|ra|da|ta)\b|(?:the\s+)?(?:final\s+)?(?:seasons?|seaon|temporada|saison|staffel|parte?\s*\d)\b|s\d*$).*$/i;
+
+/** Folders like "Episode 2", "Disc 1", "Part 1", "CD2" say nothing about the title. */
+const GENERIC_DIR = /^(?:episode|episodio|ep|part|parte|disc|disco|cd|dvd|vol(?:ume)?|chapter|cap[ií]tulo)[\s._-]*(?:\d+|[ivx]+)$/i;
 
 /**
  * Parse a file inside a "movies" library.
@@ -183,8 +224,8 @@ export function parseMovieFile(rel, siblingsInFolder = 1) {
   const base = stripExt(file);
   const fromFile = cleanTitle(base);
   // Use the movie's own folder if it holds just this movie ("Spirited Away (2001)/movie.mkv").
-  const folder = parts.at(-1);
-  if (folder && siblingsInFolder === 1) {
+  const folder = parts[parts.length - 1];
+  if (folder && siblingsInFolder === 1 && !GENERIC_DIR.test(folder.trim())) {
     const fromFolder = cleanTitle(folder);
     const pickFolder = fromFolder.title && (fromFolder.year || !fromFile.year);
     if (pickFolder) {
@@ -193,27 +234,32 @@ export function parseMovieFile(rel, siblingsInFolder = 1) {
         title: fromFolder.title,
         year: fromFolder.year || fromFile.year,
         hint: parseIdHint(folder) || parseIdHint(base),
+        altTitle: altOf(fromFile.title, fromFolder.title),
       };
     }
   }
   if (!fromFile.title) return null;
-  return { folder: [...parts, base].join('/'), title: fromFile.title, year: fromFile.year, hint: parseIdHint(base) };
+  // Several files with the same title and year in one folder are versions of one movie (480p + 720p).
+  const key = `${fromFile.title.toLowerCase()}${fromFile.year ? ` (${fromFile.year})` : ''}`;
+  return { folder: [...parts, key].join('/'), title: fromFile.title, year: fromFile.year, hint: parseIdHint(base), altTitle: null };
 }
 
 /**
  * Sidecar subtitle next to a video: "Show S01E03.es.forced.srt" → { lang: 'es', forced: true, sdh: false }.
  * `videoBase` is the video name without extension; returns null when the subtitle isn't for that video.
  */
-export function matchSidecar(subFile, videoBase) {
+export function matchSidecar(subFile, videoBase, { onlyVideo = false } = {}) {
   const subBase = stripExt(subFile);
   let rest;
   if (subBase === videoBase) rest = '';
   else if (subBase.startsWith(videoBase + '.')) rest = subBase.slice(videoBase.length + 1);
   else {
     // Same folder, different naming, same episode code ("MHA S01E03.srt" for "My Hero Academia - S01E03.mkv").
+    // Or the only video in its folder ("fatal attraction.mp4" + "Fatal Attraction 1987 720p.srt").
     const a = parseEpisodeMarker(subBase.replace(/\.[a-z]{2,3}(?:-[a-z0-9]+)?(?:\.(?:forced|sdh|cc|hi))*$/i, ''));
     const b = parseEpisodeMarker(videoBase);
-    if (!a || !b || a.season === null || a.season !== b.season || a.episodes[0] !== b.episodes[0]) return null;
+    const sameEpisode = a && b && a.season !== null && a.season === b.season && a.episodes[0] === b.episodes[0];
+    if (!sameEpisode && !onlyVideo) return null;
     rest = (subBase.match(/\.([a-z]{2,3}(?:-[a-z0-9]+)?(?:\.(?:forced|sdh|cc|hi))*)$/i) || [])[1] || '';
   }
   const tokens = rest.split(/[.\s_-]+/).filter(Boolean);

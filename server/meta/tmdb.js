@@ -33,6 +33,7 @@ export async function search(key, type, query, year, language) {
     provider: 'tmdb',
     id: String(r.id),
     title: r.title || r.name,
+    originalTitle: r.original_title || r.original_name || null,
     year: yearOf(r.release_date || r.first_air_date),
     poster: image(r.poster_path, 'w185'),
     overview: r.overview || '',

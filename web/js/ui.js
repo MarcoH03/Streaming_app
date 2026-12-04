@@ -96,7 +96,7 @@ export function Overlays() {
   useEffect(() => { bus.add(set); return () => bus.delete(set); }, []);
   useEffect(() => { document.documentElement.classList.toggle('modal-open', s.overlays.length > 0); }, [s.overlays.length]);
   useEffect(() => {
-    const onKey = e => { if (e.key === 'Escape' && overlays.length) overlays.at(-1).close(); };
+    const onKey = e => { if (e.key === 'Escape' && overlays.length) overlays[overlays.length - 1].close(); };
     addEventListener('keydown', onKey);
     return () => removeEventListener('keydown', onKey);
   }, []);
