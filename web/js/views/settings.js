@@ -66,7 +66,6 @@ function Libraries({ status }) {
 function AddLibrary({ close }) {
   const [type, setType] = useState('shows');
   const [name, setName] = useState('');
-  const [dir, setDir] = useState(null);
   const [listing, setListing] = useState(null);
   const [busy, setBusy] = useState(false);
   const open = p => api.fs(p).then(setListing).catch(e => toast(e.message));
@@ -75,31 +74,34 @@ function AddLibrary({ close }) {
   const add = async () => {
     setBusy(true);
     try {
-      await api.addLibrary({ type, name: name || (type === 'shows' ? 'TV Shows' : 'Movies'), path: dir || listing.path });
+      await api.addLibrary({ type, name: name || (type === 'shows' ? 'TV Shows' : 'Movies'), path: listing.path });
       await refreshStatus();
       toast('Added. Scanning your files…');
       close();
     } catch (err) { toast(err.message); setBusy(false); }
   };
 
+  const here = listing?.path || '';
+  const hereName = here.split('/').pop() || '/';
   return html`
-    <${Sheet} title="Add Folder" onClose=${close} footer=${html`<button class="btn btn-line" onClick=${close}>Cancel</button><button class="btn btn-accent" disabled=${busy || !listing} onClick=${add}>Add “${(dir || listing?.path || '').split('/').pop() || '/'}”</button>`}>
-      <div class="seg">
-        <button class=${type === 'shows' ? 'on' : ''} onClick=${() => setType('shows')}>TV Shows</button>
-        <button class=${type === 'movies' ? 'on' : ''} onClick=${() => setType('movies')}>Movies</button>
-      </div>
-      <label class="field">Name<input class="input" value=${name} placeholder=${type === 'shows' ? 'TV Shows' : 'Movies'} onInput=${e => setName(e.target.value)} /></label>
-      ${listing ? html`
-        <div class="field">Folder (choose the folder that contains your ${type === 'shows' ? 'show folders' : 'movies'})
-          <code style="padding:8px">${listing.path}</code>
+    <${Sheet} title="Add Folder" onClose=${close}>
+      <div class="picker-bar">
+        <div class="seg">
+          <button class=${type === 'shows' ? 'on' : ''} onClick=${() => setType('shows')}>TV Shows</button>
+          <button class=${type === 'movies' ? 'on' : ''} onClick=${() => setType('movies')}>Movies</button>
         </div>
+        <input class="input" value=${name} placeholder=${`Name (${type === 'shows' ? 'TV Shows' : 'Movies'})`} onInput=${e => setName(e.target.value)} aria-label="Name" />
+        <div class="picker-path">Open the folder that contains your ${type === 'shows' ? 'show folders' : 'movies'}, then choose it:<br /><code>${here || '…'}</code></div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          ${listing.parent && html`<button class="btn btn-line btn-small" onClick=${() => { setDir(null); open(listing.parent); }}><${Icon} name="up" size=${16} /> Up</button>`}
-          ${listing.shortcuts.map(p => html`<button class="btn btn-line btn-small" onClick=${() => { setDir(null); open(p); }}><${Icon} name=${p === '/Volumes' ? 'drive' : 'folder'} size=${16} /> ${p === '/Volumes' ? 'Drives' : 'Home'}</button>`)}
+          <button class="btn btn-accent btn-small" disabled=${busy || !listing} onClick=${add}><${Icon} name="check" size=${16} /> Choose “${hereName}”</button>
+          ${listing?.parent && html`<button class="btn btn-line btn-small" onClick=${() => open(listing.parent)}><${Icon} name="up" size=${16} /> Up</button>`}
+          ${listing?.shortcuts.map(p => html`<button class="btn btn-line btn-small" onClick=${() => open(p)}><${Icon} name=${p === '/Volumes' ? 'drive' : 'folder'} size=${16} /> ${p === '/Volumes' ? 'Drives' : 'Home'}</button>`)}
         </div>
+      </div>
+      ${listing ? html`
         <div>
           ${listing.entries.length === 0 && html`<p class="muted small">No folders inside.</p>`}
-          ${listing.entries.map(e => html`<button class="folder-row" onClick=${() => { setDir(null); open(e.path); }}><${Icon} name="folder" size=${20} /> ${e.name}</button>`)}
+          ${listing.entries.map(e => html`<button class="folder-row" onClick=${() => open(e.path)}><${Icon} name="folder" size=${20} /> ${e.name}</button>`)}
         </div>` : html`<${Spinner} />`}
     <//>`;
 }

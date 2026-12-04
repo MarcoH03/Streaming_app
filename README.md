@@ -72,7 +72,13 @@ Movies/
 
 Also understood: `1x02`, `S01E01E02` (double episodes), `Episode 3` or `03 - Title` inside a `Season 1`/`Temporada 1`
 folder, Spanish `Cap.102`, anime style `[Group] Show - 27 [1080p].mkv` (absolute numbering), loose files like
-`The.Bear.S02E04.1080p.mkv`. If a title is matched wrongly, use **Fix Match**, or put the id in the folder name:
+`The.Bear.S02E04.1080p.mkv`. Season folders can also be `Show S2`, `Show (season 2) [12 cap]`, `2da Temporada`,
+`Libro 2 (Tierra)`, or the show folder itself can carry the season (`Star Wars Rebels S1`, `You T1`).
+When a folder name finds nothing (a typo, a nickname), the title written in the file names is tried too, and a
+show is only accepted if your season/episode numbers exist in it (so the 2005 cartoon isn't confused with a remake).
+Movies: one folder per movie; several files with the same title in a folder are versions (the sharpest plays
+first). A subtitle file in a folder with a single video belongs to it whatever its name, and subtitles with no
+language in the name get their language guessed from the text. If a title is matched wrongly, use **Fix Match**, or put the id in the folder name:
 `Dark {tmdb-70523}`, `Breaking Bad [tvdbid-81189]`.
 
 Ignored automatically: `Extras/`, `Featurettes/`, `Behind the Scenes/`, samples and macOS `._` files.

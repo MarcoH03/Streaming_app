@@ -17,7 +17,7 @@ function searchResult(s) {
 
 export async function searchShows(query) {
   const data = await get(`/search/shows?q=${encodeURIComponent(query)}`);
-  return (data || []).map(r => searchResult(r.show));
+  return (data || []).map(r => ({ ...searchResult(r.show), relevance: r.score || 0 }));
 }
 
 /** Map a TheTVDB / IMDb id (from a folder hint) to a TVmaze id. */

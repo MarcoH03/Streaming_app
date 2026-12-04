@@ -11,6 +11,7 @@ import {
   parseShowFile, parseMovieFile, matchSidecar,
 } from './parse.js';
 import { probeFile } from './probe.js';
+import { detectSubFileLang } from './sublang.js';
 import { autoMatch, getMeta, peekMeta, providerFor } from '../meta/index.js';
 
 export const db = new JsonFile(path.join(DATA_DIR, 'library.json'), { files: {}, items: {}, problems: [], lastScan: null });
@@ -65,8 +66,18 @@ async function pool(items, size, fn) {
 }
 
 /** Rescan every library folder. Files on an unplugged drive are kept (marked offline), never forgotten. */
+/** Keep up to three different titles seen in file names as fallbacks for matching. */
+function addAltTitle(item, alt) {
+  if (!alt) return;
+  const key = t => t.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+  item.altTitles ??= [];
+  if (key(alt) !== key(item.title) && !item.altTitles.some(t => key(t) === key(alt)) && item.altTitles.length < 3) item.altTitles.push(alt);
+}
+
+let scanAgain = null;
 export async function scan({ refreshMeta = false } = {}) {
-  if (scanState.running) return;
+  // Asked while scanning (e.g. a second library was just added): run once more when this one ends.
+  if (scanState.running) { scanAgain = { refreshMeta: refreshMeta || !!scanAgain?.refreshMeta }; return; }
   Object.assign(scanState, { running: true, phase: 'Starting', done: 0, total: 0, error: null, startedAt: Date.now() });
   try {
     const oldFiles = db.data.files;
@@ -91,29 +102,42 @@ export async function scan({ refreshMeta = false } = {}) {
 
       for (const v of videos) {
         const dir = posixDir(v.rel);
-        let item, info;
+        let item, info, alt;
         if (lib.type === 'shows') {
           const p = parseShowFile(v.rel);
           if (!p) { problems.push({ libId: lib.id, kind: 'unrecognized', rel: v.rel, message: 'No season/episode number found in the name.' }); continue; }
           item = { id: hash(`${lib.id}:show:${p.show.folder.toLowerCase()}`), type: 'show', libId: lib.id, folder: p.show.folder, title: p.show.title, year: p.show.year, hint: p.show.hint };
+          alt = p.show.altTitle;
           info = { kind: 'episode', season: p.season, episodes: p.episodes, absolute: p.absolute };
         } else {
           const p = parseMovieFile(v.rel, videosPerDir.get(dir));
           if (!p) { problems.push({ libId: lib.id, kind: 'unrecognized', rel: v.rel, message: 'Could not read a title from the name.' }); continue; }
           item = { id: hash(`${lib.id}:movie:${p.folder.toLowerCase()}`), type: 'movie', libId: lib.id, folder: p.folder, title: p.title, year: p.year, hint: p.hint };
+          alt = p.altTitle;
           info = { kind: 'movie' };
         }
         const prev = oldItems[item.id];
         items[item.id] ??= { ...item, match: prev?.match ?? null, matchSkipped: prev?.matchSkipped || false, matchError: null, addedAt: Infinity };
+        addAltTitle(items[item.id], alt);
 
         const videoBase = stripExt(baseName(v.rel));
-        const sidecars = (subsByDir.get(dir) || [])
-          .map(s => ({ rel: s, ...matchSidecar(baseName(s), videoBase) }))
-          .filter(s => s.lang !== undefined)
-          .map(s => ({ ...s, codec: extOf(s.rel) }));
-
         const id = hash(`${lib.id}:${v.rel}`);
         const old = oldFiles[id];
+        const onlyVideo = videosPerDir.get(dir) === 1;
+        const sidecars = (subsByDir.get(dir) || [])
+          .map(s => ({ rel: s, ...matchSidecar(baseName(s), videoBase, { onlyVideo }) }))
+          .filter(s => s.lang !== undefined)
+          .map(s => {
+            const sub = { ...s, codec: extOf(s.rel) };
+            if (!sub.lang) {
+              // No language in the name: guess from the words once and remember it.
+              const known = old?.subs?.find(o => o.rel === s.rel && 'guessed' in o);
+              sub.lang = known ? known.lang : detectSubFileLang(path.join(lib.path, s.rel));
+              sub.guessed = !!sub.lang;
+            }
+            return sub;
+          });
+
         const unchanged = old && old.size === v.size && old.mtime === v.mtime;
         files[id] = {
           id, libId: lib.id, rel: v.rel, size: v.size, mtime: v.mtime,
@@ -154,6 +178,7 @@ export async function scan({ refreshMeta = false } = {}) {
     scanState.error = err.message;
   } finally {
     Object.assign(scanState, { running: false, phase: '', finishedAt: Date.now() });
+    if (scanAgain) { const next = scanAgain; scanAgain = null; scan(next); }
   }
 }
 
@@ -161,13 +186,20 @@ export async function scan({ refreshMeta = false } = {}) {
 export async function matchItems({ refresh = false } = {}) {
   const list = Object.values(db.data.items);
   Object.assign(scanState, { phase: 'Getting posters & episode info', done: 0, total: list.length });
+  const owned = new Map();
+  for (const f of Object.values(db.data.files)) {
+    if (f.kind !== 'episode') continue;
+    if (!owned.has(f.itemId)) owned.set(f.itemId, []);
+    if (f.episodes?.length) for (const episode of f.episodes) owned.get(f.itemId).push({ season: f.season, episode, absolute: null });
+    else owned.get(f.itemId).push({ season: null, episode: null, absolute: f.absolute });
+  }
   await pool(list, 3, async item => {
     try {
       const provider = providerFor(item.type);
       // Re-match automatic matches made with another provider (e.g. a TMDB key was added later).
       if (item.match && item.match.auto && item.match.provider !== provider) item.match = null;
       if (!item.match && provider && !item.matchSkipped) {
-        item.match = await autoMatch(item);
+        item.match = await autoMatch(item, owned.get(item.id) || []);
         item.matchError = item.match ? null : 'No match found';
       }
       if (item.match) await getMeta(item.type, item.match, { force: refresh });
@@ -293,7 +325,9 @@ function itemSummary(item, files) {
   return base;
 }
 
-const pickMovieFile = files => files.slice().sort((a, b) => b.size - a.size)[0];
+/** The version to play by default: the sharpest, then the biggest. */
+const pickMovieFile = files => files.slice().sort((a, b) =>
+  (b.probe?.video?.height || 0) - (a.probe?.video?.height || 0) || b.size - a.size)[0];
 
 export function libraryList() {
   const byItem = filesByItem();
