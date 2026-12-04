@@ -89,6 +89,8 @@ Next steps, roughly in order (each is a small, separate change):
 
 ## 4. Things to know
 
+- On macOS 11 Big Sur, Homebrew can't install ffmpeg anymore, so `Set Up Home Cinema.command` downloads a ready-made
+  ffmpeg 6.1.1 (Intel build, needs macOS 10.13+, runs on Apple Silicon via Rosetta) into `server/bin/`.
 - The Mac must be awake with the drive connected. The launcher uses `caffeinate` to stop the Mac sleeping while it runs.
 - macOS asks once for permission to read removable volumes: allow it for Terminal/Node.
 - Everything stays on your network. There are no accounts and nothing is uploaded; only titles are sent to TMDB/TVmaze to search.

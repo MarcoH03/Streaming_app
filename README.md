@@ -28,21 +28,31 @@ you add it to your Home Screen / Dock, like TV Tracker.
 
 ## Setup on the Mac (once)
 
-1. Install the tools with [Homebrew](https://brew.sh): `brew install node ffmpeg`
-2. Download this repository (green **Code** button → *Download ZIP*, or `git clone`).
-3. Double-click **`Start Home Cinema.command`**. The first time, macOS may ask: right-click it → *Open*.
-   You can also run `cd server && npm start`.
-   - macOS will ask whether Terminal/Node may access the **removable volume**: allow it.
+No Homebrew needed (Homebrew no longer supports macOS 11 Big Sur). Works on macOS 11 and later, Intel or Apple Silicon.
+
+1. Download this repository (green **Code** button → *Download ZIP*, or `git clone`).
+2. Double-click **`Set Up Home Cinema.command`**. The first time, macOS may block it: right-click it → *Open* → *Open*.
+   - If Node.js is missing, it opens the Node.js 22 download page: install the file ending in **`.pkg`**
+     (it works on both Intel and Apple Silicon), then run the setup again.
+   - It downloads **ffmpeg + ffprobe 6.1.1** (about 50 MB) into `server/bin/` and checks their fingerprints.
+     These are Intel builds that run on Big Sur; on Apple Silicon the setup installs Rosetta for them.
+3. Double-click **`Start Home Cinema.command`** (or run `cd server && npm start`).
+   - Allow Terminal to access the **removable volume** when macOS asks.
    - It keeps the Mac awake while running (the Mac still has to be on and the drive connected).
 4. Open **http://localhost:8484** on the Mac → **Settings → Add Folder** → choose your Shows folder on the drive
    (under *Drives*), then again for Movies.
 5. Optional but recommended: paste a free **TMDB key** in Settings (needed for movies, nicer artwork and Spanish
    descriptions). Get it at themoviedb.org → Settings → API.
 
+Already have ffmpeg installed another way (Homebrew on a newer macOS, MacPorts…)? That works too: the server uses
+`server/bin/` if it's there, otherwise the system's `ffmpeg`.
+
 ## On the iPhone / iPad
 
 Same Wi-Fi → Safari → open the address shown in **Settings → Open on Your Other Devices**
 (for example `http://Your-MacBook.local:8484`) → Share → **Add to Home Screen**.
+
+On the Mac itself just bookmark `http://localhost:8484` in Safari (*Add to Dock* needs macOS 14 Sonoma).
 
 ## How to name folders
 

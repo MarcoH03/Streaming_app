@@ -14,6 +14,7 @@ import { searchMeta } from './meta/index.js';
 import { planPlayback, DEFAULT_CAPS } from './stream/plan.js';
 import { startSession, stopSession, touchSession, serveSessionFile, stopAllSessions } from './stream/session.js';
 import { subtitleVtt } from './stream/subtitles.js';
+import { FFMPEG } from './lib/run.js';
 
 const VERSION = '0.1.0';
 const PORT = Number(process.env.PORT) || settings.data.port || 8484;
@@ -287,6 +288,7 @@ function scheduleRescan() {
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Home Cinema ${VERSION} is running.`);
   console.log(`  Data folder: ${DATA_DIR}`);
+  console.log(`  ffmpeg: ${FFMPEG}`);
   console.log('  Open it on your devices at:');
   for (const a of lanAddresses()) console.log(`    ${a}`);
   console.log('');

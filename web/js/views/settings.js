@@ -33,7 +33,7 @@ export function SettingsView() {
         <${HealthCard} problems=${problems} reload=${loadProblems} />
         <section class="card">
           <h2>Open on Your Other Devices</h2>
-          <p class="muted small">On your iPhone or iPad (same Wi-Fi), open one of these in Safari, then Share → <b>Add to Home Screen</b>. On a Mac, Safari → File → <b>Add to Dock</b>.</p>
+          <p class="muted small">On your iPhone or iPad (same Wi-Fi), open one of these in Safari, then Share → <b>Add to Home Screen</b>. On a Mac, bookmark it in Safari (or File → <b>Add to Dock</b> on macOS Sonoma and later).</p>
           <div class="list">${status.addresses.map(a => html`<div class="list-row"><code>${a}</code></div>`)}</div>
           <p class="muted small">Home Cinema ${status.version}</p>
         </section>
