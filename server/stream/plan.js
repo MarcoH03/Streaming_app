@@ -3,6 +3,38 @@
 //   remux   — repackaged on the fly into HLS (e.g. MKV): the picture is copied untouched, so it's light work.
 //   convert — the picture itself must be re-encoded (DVD MPEG-2, 10-bit H.264, burned-in picture subtitles).
 
+/** Lighter versions the server can make on the fly when the original is too heavy for the network. */
+export const LADDER = [
+  { height: 1080, bitrate: 8_000_000 },
+  { height: 720, bitrate: 4_000_000 },
+  { height: 480, bitrate: 1_800_000 },
+  { height: 360, bitrate: 900_000 },
+];
+
+/** Average bits per second of a file (picture + sound). */
+export const fileBitrate = (size, duration) => (duration > 0 ? Math.round((size * 8) / duration) : 0);
+
+/**
+ * Should this stream be made lighter, and to what?
+ * @param quality    'auto' | 'original' | a height (1080, 720, 480, 360) chosen by the viewer
+ * @param network    measured speed to the device in bits/s (null when unknown, e.g. on the Mac itself)
+ * @returns a LADDER step, or null to send the original picture
+ */
+export function pickTarget({ sourceBitrate, sourceHeight, quality = 'auto', network = null }) {
+  if (quality === 'original' || !sourceHeight) return null;
+  const steps = LADDER.filter(r => r.height < sourceHeight * 1.1 || r === LADDER[LADDER.length - 1]);
+  if (typeof quality === 'number') {
+    const step = steps.find(r => r.height <= quality) || steps[steps.length - 1];
+    // Already about that light: no need to redo the picture.
+    if (sourceHeight <= step.height * 1.1 && sourceBitrate <= step.bitrate * 1.3) return null;
+    return step;
+  }
+  if (!network) return null;
+  const budget = network * 0.6; // Wi-Fi speed goes up and down: leave room
+  if (sourceBitrate <= budget) return null;
+  return steps.find(r => r.bitrate <= budget) || steps[steps.length - 1];
+}
+
 /** What the device says it can decode, sent by the app. Apple devices support all of these. */
 export const DEFAULT_CAPS = { hevc: true, ac3: true, eac3: true };
 
@@ -25,11 +57,13 @@ export function audioCopyable(a, caps) {
  * @param probe   normalized ffprobe result
  * @param opts    { audioIndex, burnIndex (bitmap subtitle stream to draw into the picture), caps }
  */
-export function planPlayback(probe, { audioIndex = null, burnIndex = null, caps = DEFAULT_CAPS } = {}) {
+export function planPlayback(probe, { audioIndex = null, burnIndex = null, caps = DEFAULT_CAPS, target = null } = {}) {
   const v = probe.video;
   const audio = probe.audio.find(a => a.index === audioIndex) || probe.audio.find(a => a.default) || probe.audio[0] || null;
-  const copyVideo = videoPlayable(v, caps) && burnIndex === null;
-  const copyAudio = audioCopyable(audio, caps);
+  if (!v) target = null;
+  const copyVideo = videoPlayable(v, caps) && burnIndex === null && !target;
+  // On a slow connection, surround sound is shrunk to stereo AAC as well.
+  const copyAudio = audioCopyable(audio, caps) && !(target && target.bitrate < 2_000_000 && audio?.codec !== 'aac');
   const mp4 = /mp4|mov/.test(probe.container);
   const firstAudio = probe.audio[0] || null;
   const direct = mp4 && copyVideo && copyAudio && (!audio || audio === firstAudio);
@@ -39,5 +73,6 @@ export function planPlayback(probe, { audioIndex = null, burnIndex = null, caps 
     copyVideo,
     copyAudio,
     burnIndex,
+    target,
   };
 }

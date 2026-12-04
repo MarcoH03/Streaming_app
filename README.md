@@ -9,6 +9,9 @@ Watch them from the iPhone, iPad or MacBook anywhere in the house, without copyi
   and episode 3 says *Not in library* and can't be played. Episodes not out yet say *Airs …*.
 - **Pick the audio and subtitles while watching** (dual audio, embedded subtitles and `.srt` files next to the video).
   Each show remembers what you chose. Defaults (e.g. "Japanese audio with English subtitles") are set in Settings.
+- **Streams in small pieces and adapts to your Wi-Fi**, like YouTube: the app checks the connection before playing
+  and, if a file is too heavy for it, the Mac sends a lighter version (1080p/720p/480p) on the fly. If the video keeps
+  pausing to load, it steps down a level. Pick **Original** or a fixed quality in the player's Audio & Subtitles panel.
 - **Resume anywhere:** progress is saved on the server, so you can stop on the iPhone and continue on the Mac.
 - **Next Episode** countdown, keyboard shortcuts, AirPlay, Picture in Picture and lock-screen controls.
 - **Library Health:** lists files it couldn't recognise, titles it couldn't match (with *Fix Match*), and disc images that

@@ -53,17 +53,35 @@ export function Poster({ item, label }) {
     </a>`;
 }
 
-/** A horizontal row of cards with arrow buttons on desktop. */
+/** A horizontal row of cards. On a Mac, arrows (shown on hover) scroll it; each hides when there's nothing more that way. */
 export function Row({ title, children }) {
   const ref = useRef();
-  const scroll = dir => ref.current?.scrollBy({ left: dir * ref.current.clientWidth * 0.85, behavior: 'smooth' });
+  const [edges, setEdges] = useState({ left: false, right: false });
+  const update = () => {
+    const el = ref.current;
+    if (!el) return;
+    const left = el.scrollLeft > 4, right = el.scrollLeft + el.clientWidth < el.scrollWidth - 4;
+    setEdges(e => (e.left === left && e.right === right ? e : { left, right }));
+  };
+  useEffect(() => {
+    update();
+    addEventListener('resize', update);
+    const t = setTimeout(update, 500); // posters finish laying out
+    return () => { removeEventListener('resize', update); clearTimeout(t); };
+  });
+  const scroll = dir => {
+    const el = ref.current;
+    if (!el) return;
+    const by = dir * el.clientWidth * 0.85;
+    if (el.scrollBy) el.scrollBy({ left: by, behavior: 'smooth' }); else el.scrollLeft += by;
+  };
   return html`
     <section>
       <h2 class="row-title">${title}</h2>
       <div class="row-wrap">
-        <button class="row-arrow left" onClick=${() => scroll(-1)} aria-label="Scroll left"><${Icon} name="back" size=${30} /></button>
-        <div class="scroller" ref=${ref}>${children}</div>
-        <button class="row-arrow right" onClick=${() => scroll(1)} aria-label="Scroll right"><span style="transform:scaleX(-1);display:grid"><${Icon} name="back" size=${30} /></span></button>
+        <button class="row-arrow left" hidden=${!edges.left} onClick=${() => scroll(-1)} aria-label="Scroll left"><${Icon} name="back" size=${30} /></button>
+        <div class="scroller" ref=${ref} onScroll=${update}>${children}</div>
+        <button class="row-arrow right" hidden=${!edges.right} onClick=${() => scroll(1)} aria-label="Scroll right"><span style="transform:scaleX(-1);display:grid"><${Icon} name="back" size=${30} /></span></button>
       </div>
     </section>`;
 }

@@ -1,0 +1,32 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { pickTarget, planPlayback, fileBitrate } from '../stream/plan.js';
+
+test('auto keeps the original when the connection can carry it', () => {
+  assert.equal(pickTarget({ sourceBitrate: 6e6, sourceHeight: 1080, network: 60e6 }), null);
+  assert.equal(pickTarget({ sourceBitrate: 6e6, sourceHeight: 1080, network: null }), null); // on the Mac itself
+});
+
+test('auto picks a lighter version on a slow connection', () => {
+  assert.deepEqual(pickTarget({ sourceBitrate: 25e6, sourceHeight: 1080, network: 20e6 }), { height: 1080, bitrate: 8e6 });
+  assert.deepEqual(pickTarget({ sourceBitrate: 8e6, sourceHeight: 1080, network: 8e6 }), { height: 720, bitrate: 4e6 });
+  assert.deepEqual(pickTarget({ sourceBitrate: 6e6, sourceHeight: 720, network: 4e6 }), { height: 480, bitrate: 1.8e6 });
+  assert.equal(pickTarget({ sourceBitrate: 6e6, sourceHeight: 1080, network: 1e6 }).height, 360); // lowest step
+  assert.equal(pickTarget({ sourceBitrate: 3e6, sourceHeight: 720, network: 3e6 }).height, 480); // never upscales
+});
+
+test('manual quality', () => {
+  assert.equal(pickTarget({ sourceBitrate: 25e6, sourceHeight: 1080, quality: 'original', network: 1e6 }), null);
+  assert.deepEqual(pickTarget({ sourceBitrate: 9e6, sourceHeight: 1080, quality: 720 }), { height: 720, bitrate: 4e6 });
+  assert.equal(pickTarget({ sourceBitrate: 2e6, sourceHeight: 480, quality: 720 }), null); // already lighter
+});
+
+test('a lighter target turns copy into convert', () => {
+  const probe = { container: 'matroska,webm', video: { index: 0, codec: 'h264', profile: 'High', pixFmt: 'yuv420p', height: 1080 },
+    audio: [{ index: 1, codec: 'ac3', channels: 6 }], subtitles: [] };
+  assert.equal(planPlayback(probe).mode, 'remux');
+  const p = planPlayback(probe, { target: { height: 480, bitrate: 1.8e6 } });
+  assert.equal(p.mode, 'convert');
+  assert.equal(p.copyAudio, false); // 5.1 → stereo AAC on a slow link
+  assert.equal(fileBitrate(150e6, 200), 6e6);
+});

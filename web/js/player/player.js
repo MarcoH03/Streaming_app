@@ -10,6 +10,9 @@ import { state, local } from '../store.js';
 import { closePlayer, playFile } from '../nav.js';
 import { Icon, Spinner, fmtTime, langName, sameLang, channelsLabel, epCode, toast } from '../ui.js';
 import { parseVtt, cueAt } from './vtt.js';
+import { measureNetwork, forgetNetwork } from './network.js';
+
+const HEIGHTS = [1080, 720, 480, 360];
 
 const probe = document.createElement('video');
 const NATIVE_HLS = !!probe.canPlayType('application/vnd.apple.mpegurl');
@@ -78,6 +81,10 @@ export function Player({ fileId, start = 0 }) {
   const [fullscreen, setFullscreen] = useState(false);
   const [muted, setMuted] = useState(false);
   const [airplay, setAirplay] = useState(false);
+  const [stream, setStream] = useState(null);  // what the server is sending: { mode, source, target }
+  const [quality, setQualityState] = useState(() => local.get('quality', 'auto')); // 'auto' | 'original' | 720 …
+  const autoCap = useRef(null);       // height Auto stepped down to after the video kept pausing
+  const stalls = useRef({ list: [], since: null, timer: null, settled: false });
 
   const abs = () => (session.current ? session.current.offset : 0) + (video.current?.currentTime || 0);
   const duration = info?.duration || 0;
@@ -86,6 +93,7 @@ export function Player({ fileId, start = 0 }) {
 
   async function attach(url, seekRel) {
     const v = video.current;
+    lastAttach.current = Date.now();
     hls.current?.destroy();
     hls.current = null;
     if (url.includes('.m3u8') && !NATIVE_HLS) {
@@ -111,8 +119,12 @@ export function Player({ fileId, start = 0 }) {
     setError(null);
     try {
       const prev = session.current?.sessionId;
-      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev });
+      stalls.current.settled = false;
+      const wanted = quality === 'auto' && autoCap.current ? autoCap.current : quality;
+      const network = wanted === 'auto' ? await measureNetwork() : null;
+      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network });
       session.current = { ...r, audioIndex: aIdx, burn };
+      setStream(r);
       setReady(r.mode === 'direct' ? null : { from: r.offset, to: r.offset });
       setTime(at);
       await attach(r.url, r.mode === 'direct' ? at : Math.max(0, at - r.offset));
@@ -120,6 +132,20 @@ export function Player({ fileId, start = 0 }) {
       setError(err.message);
       setLoading(false);
     }
+  }
+
+  // Swapping streams (quality, audio, seeking far) makes the <video> report an error for the stream being
+  // thrown away. Only treat it as a failure if the video is still broken a moment later.
+  const lastAttach = useRef(0);
+  function onVideoError() {
+    const v = video.current;
+    const failed = () => {
+      if (!v.error || !session.current) return;
+      if (session.current.mode !== 'direct') recover(`video error ${v.error.code}`);
+      else setError('This video can’t be played on this device.');
+    };
+    if (Date.now() - lastAttach.current < 2500) setTimeout(() => { if (v.error && v.readyState === 0) failed(); }, 2500);
+    else failed();
   }
 
   const recovering = useRef(false);
@@ -130,6 +156,57 @@ export function Player({ fileId, start = 0 }) {
     const s = session.current;
     await load(abs(), s?.audioIndex ?? null, s?.burn ?? null);
     recovering.current = false;
+  }
+
+  // ---------- quality ----------
+
+  function setQuality(q) {
+    setPanel(false);
+    autoCap.current = null;
+    local.set('quality', q);
+    setQualityState(q);
+  }
+  // Reload at the same spot when the viewer changes quality (after the first load).
+  const firstQuality = useRef(true);
+  useEffect(() => {
+    if (firstQuality.current) { firstQuality.current = false; return; }
+    if (session.current) load(abs(), session.current.audioIndex ?? null, session.current.burn ?? null);
+  }, [quality]);
+
+  /** Auto quality, like YouTube: if the video keeps stopping to load, continue one step lower. */
+  function stepDown() {
+    const s = session.current;
+    if (quality !== 'auto' || !s?.source?.height) return;
+    const now = s.target?.height || s.source.height;
+    const next = HEIGHTS.find(h => h < now * 0.95);
+    if (!next) return;
+    autoCap.current = next;
+    forgetNetwork();
+    stalls.current.list = [];
+    toast(`Switching to ${next}p so the video stops pausing`, 3500);
+    load(abs(), s.audioIndex ?? null, s.burn ?? null);
+  }
+  function onWaiting() {
+    setLoading(true);
+    const st = stalls.current, v = video.current;
+    if (!st.settled || v?.seeking) return; // starting up or jumping around: not the network's fault
+    st.since = Date.now();
+    clearTimeout(st.timer);
+    st.timer = setTimeout(stepDown, 6000); // stuck for 6 s
+  }
+  function onPlayingNow() {
+    setLoading(false);
+    const st = stalls.current;
+    clearTimeout(st.timer);
+    if (st.since) {
+      const took = Date.now() - st.since;
+      st.since = null;
+      if (took > 1500) {
+        st.list = [...st.list.filter(t => Date.now() - t < 90_000), Date.now()];
+        if (st.list.length >= 2) stepDown(); // stopped twice in a minute and a half
+      }
+    }
+    setTimeout(() => { st.settled = true; }, 3000);
   }
 
   async function seek(to) {
@@ -158,6 +235,7 @@ export function Player({ fileId, start = 0 }) {
   useEffect(() => {
     let alive = true;
     (async () => {
+      if (local.get('quality', 'auto') === 'auto') measureNetwork(); // runs while the episode info loads
       const [m, status] = await Promise.all([api.media(fileId), state.status || api.status()]);
       if (!alive) return;
       setInfo(m);
@@ -353,9 +431,9 @@ export function Player({ fileId, start = 0 }) {
       onPointerUp=${e => { if (!controls) { if (e.pointerType === 'mouse') togglePlay(); poke(); } }}>
       <video ref=${video} playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"
         onPlay=${() => setPlaying(true)} onPause=${() => { setPlaying(false); saveProgress(); }}
-        onWaiting=${() => setLoading(true)} onPlaying=${() => setLoading(false)} onCanPlay=${() => setLoading(false)}
+        onWaiting=${onWaiting} onPlaying=${onPlayingNow} onCanPlay=${() => setLoading(false)}
         onTimeUpdate=${() => !dragging && setTime(abs())} onEnded=${onEnded}
-        onError=${() => session.current && session.current.mode !== 'direct' ? recover('video error') : setError('This video can’t be played on this device.')}></video>
+        onError=${onVideoError}></video>
 
       <div class=${'subs' + (local.get('subBox', false) ? ' boxed' : '')} style=${`--sub-size:${subSize}`} aria-live="polite">
         ${cueHtml && html`<span dangerouslySetInnerHTML=${{ __html: cueHtml }}></span>`}
@@ -379,7 +457,7 @@ export function Player({ fileId, start = 0 }) {
             <span class="time">${fmtTime(time)} / ${fmtTime(duration)}</span>
             <span class="spacer"></span>
             ${info?.next && html`<button class="ctrl-btn" onClick=${() => playFile(info.next.fileId, 0)} title="Next episode"><${Icon} name="next" size=${22} /><span class="wide-only-player">Next Episode</span></button>`}
-            ${info && (info.audio.length > 1 || info.subtitles.length > 0) && html`<button class="ctrl-btn" onClick=${() => setPanel(p => !p)} title="Audio & Subtitles"><${Icon} name="subtitles" size=${26} stroke=${1.8} /></button>`}
+            ${info && html`<button class="ctrl-btn" onClick=${() => setPanel(p => !p)} title="Audio, Subtitles & Quality"><${Icon} name="subtitles" size=${26} stroke=${1.8} /></button>`}
             <button class="ctrl-btn" onClick=${() => { video.current.muted = !video.current.muted; setMuted(video.current.muted); }} aria-label="Mute"><${Icon} name=${muted ? 'mute' : 'volume'} size=${24} stroke=${1.8} /></button>
             ${airplay && html`<button class="ctrl-btn" onClick=${() => video.current.webkitShowPlaybackTargetPicker()} aria-label="AirPlay"><${Icon} name="airplay" size=${24} stroke=${1.8} /></button>`}
             ${canPip && html`<button class="ctrl-btn" onClick=${pip} aria-label="Picture in Picture"><${Icon} name="pip" size=${24} stroke=${1.8} /></button>`}
@@ -391,7 +469,8 @@ export function Player({ fileId, start = 0 }) {
       ${nearEnd && countdown === null && !controls && html`
         <div class="next-card"><button class="btn btn-play" onClick=${() => playFile(info.next.fileId, 0)}><${Icon} name="next" size=${20} /> Next Episode</button></div>`}
 
-      ${panel && info && html`<${TrackPanel} info=${info} audioIndex=${audioIndex} subId=${subId} onAudio=${chooseAudio} onSub=${chooseSub} />`}
+      ${panel && info && html`<${TrackPanel} info=${info} audioIndex=${audioIndex} subId=${subId} onAudio=${chooseAudio} onSub=${chooseSub}
+        stream=${stream} quality=${quality} onQuality=${setQuality} />`}
 
       ${countdown !== null && info?.next && html`
         <div class="next-up">
@@ -417,7 +496,28 @@ export function Player({ fileId, start = 0 }) {
     </div>`;
 }
 
-function TrackPanel({ info, audioIndex, subId, onAudio, onSub }) {
+const mbps = b => `${b >= 10e6 ? Math.round(b / 1e6) : (b / 1e6).toFixed(1)} Mbps`;
+
+function QualityRow({ stream, quality, onQuality }) {
+  const src = stream?.source;
+  if (!src?.height) return null;
+  const now = stream.target ? `${stream.target.height}p` : `${src.height}p`;
+  const options = [
+    { q: 'auto', label: 'Auto', sub: quality === 'auto' ? `now ${now}` : 'fits your Wi-Fi' },
+    { q: 'original', label: 'Original', sub: `${src.height}p · ${mbps(src.bitrate)}` },
+    ...HEIGHTS.filter(h => h < src.height * 0.95).map(h => ({ q: h, label: `${h}p`, sub: '' })),
+  ];
+  return html`
+    <div class="quality-row">
+      <h4>Quality</h4>
+      <div class="quality-opts">
+        ${options.map(o => html`<button class=${'chip' + (o.q === quality ? ' on' : '')} onClick=${() => onQuality(o.q)}>${o.label}${o.sub && html`<small>${o.sub}</small>`}</button>`)}
+      </div>
+      ${stream.network && html`<small class="muted">Connection ≈ ${mbps(stream.network)}</small>`}
+    </div>`;
+}
+
+function TrackPanel({ info, audioIndex, subId, onAudio, onSub, stream, quality, onQuality }) {
   return html`
     <div class="track-panel" onPointerUp=${e => e.stopPropagation()}>
       <div class="track-col">
@@ -436,6 +536,7 @@ function TrackPanel({ info, audioIndex, subId, onAudio, onSub }) {
             <button class=${'track-opt' + (s.id === subId ? ' on' : '')} onClick=${() => onSub(s)}>${l.main}${l.sub && html`<small>${l.sub}</small>`}</button>`; })}
         </div>
       </div>
+      <${QualityRow} stream=${stream} quality=${quality} onQuality=${onQuality} />
     </div>`;
 }
 

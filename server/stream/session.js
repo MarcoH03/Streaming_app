@@ -10,10 +10,13 @@ import { CACHE_DIR } from '../lib/config.js';
 import { run, FFMPEG, FFPROBE, videoEncoder } from '../lib/run.js';
 
 const HLS_DIR = path.join(CACHE_DIR, 'hls');
-const SEGMENT = 4;              // seconds per segment
-const AHEAD_PAUSE = 75;         // pause ffmpeg when 5 min ahead of the viewer…
-const AHEAD_RESUME = 45;        // …and resume at 3 min
-const KEEP_BEHIND = 150;        // delete segments more than 10 min behind
+// Converted streams use short segments so a phone can start after a couple of seconds of video.
+// Copied streams can only be cut at the file's own keyframes (often every ~10 s), so a longer target is fine.
+const SEGMENT_COPY = 4;
+const SEGMENT_CONVERT = 2;
+const AHEAD_PAUSE = 300;        // pause ffmpeg when 5 min ahead of the viewer…
+const AHEAD_RESUME = 180;       // …and resume at 3 min
+const KEEP_BEHIND = 600;        // delete segments more than 10 min behind
 const IDLE_MS = 120_000;        // end sessions nobody has touched for 2 min
 
 const sessions = new Map();
@@ -44,7 +47,7 @@ function bitrateFor(height) {
   return 10_000_000;
 }
 
-async function buildArgs({ file, probe, plan, start, dir }) {
+async function buildArgs({ file, probe, plan, start, dir, segment }) {
   const v = probe.video;
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
   if (start > 0) args.push('-ss', start.toFixed(3));
@@ -57,28 +60,30 @@ async function buildArgs({ file, probe, plan, start, dir }) {
     } else {
       const filters = [];
       if (v.interlaced) filters.push('yadif');
-      filters.push("scale=-2:'min(ih,1080)'", 'format=yuv420p');
+      const maxH = plan.target?.height || 1080;
+      filters.push(`scale=-2:'min(ih,${maxH})'`, 'format=yuv420p');
       if (plan.burnIndex !== null) {
         // Picture subtitles (Blu-ray PGS / DVD) drawn onto the video, scaled to the video's size.
         args.push('-filter_complex', `[0:${plan.burnIndex}]scale=${v.width}:${v.height}[s];[0:${v.index}][s]overlay=eof_action=pass,${filters.join(',')}[v]`, '-map', '[v]');
       } else {
         args.push('-map', `0:${v.index}`, '-vf', filters.join(','));
       }
-      const br = bitrateFor(Math.min(v.height || 1080, 1080));
+      const br = plan.target?.bitrate || bitrateFor(Math.min(v.height || 1080, 1080));
       const enc = await videoEncoder();
       if (enc === 'h264_videotoolbox') args.push('-c:v', 'h264_videotoolbox', '-b:v', String(br), '-maxrate', String(br * 1.5), '-profile:v', 'high');
       else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', String(br), '-bufsize', String(br * 2), '-profile:v', 'high');
-      args.push('-force_key_frames', `expr:gte(t,n_forced*${SEGMENT})`);
+      args.push('-force_key_frames', `expr:gte(t,n_forced*${segment})`);
     }
   }
   if (plan.audio) {
     args.push('-map', `0:${plan.audio.index}`);
     if (plan.copyAudio) args.push('-c:a', 'copy');
+    else if (plan.target && plan.target.bitrate < 2_000_000) args.push('-c:a', 'aac', '-b:a', '128k', '-ac', '2');
     else args.push('-c:a', 'aac', '-b:a', plan.audio.channels > 2 ? '384k' : '192k', '-ac', String(Math.min(plan.audio.channels || 2, 6)));
   }
   args.push(
     '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-max_muxing_queue_size', '4096',
-    '-f', 'hls', '-hls_time', String(SEGMENT), '-hls_list_size', '0', '-hls_playlist_type', 'event',
+    '-f', 'hls', '-hls_time', String(segment), '-hls_list_size', '0', '-hls_playlist_type', 'event',
     '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4',
     '-hls_flags', 'independent_segments+temp_file',
     '-hls_segment_filename', path.join(dir, 'seg%05d.m4s'),
@@ -112,9 +117,10 @@ export async function startSession({ fileId, file, probe, plan, start = 0 }) {
   const id = crypto.randomBytes(8).toString('hex');
   const dir = path.join(HLS_DIR, id);
   fs.mkdirSync(dir, { recursive: true });
-  const args = await buildArgs({ file, probe, plan, start: offset, dir });
+  const segment = plan.copyVideo ? SEGMENT_COPY : SEGMENT_CONVERT;
+  const args = await buildArgs({ file, probe, plan, start: offset, dir, segment });
   const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, paused: false, done: false, error: null, stderr: '' };
+  const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, segment, startedAt: Date.now(), paused: false, done: false, error: null, stderr: '' };
   proc.stderr.on('data', d => { s.stderr = (s.stderr + d).slice(-4000); });
   proc.on('error', err => { s.error = err.code === 'ENOENT' ? 'ffmpeg is not installed' : err.message; s.done = true; });
   proc.on('close', code => {
@@ -128,6 +134,8 @@ export async function startSession({ fileId, file, probe, plan, start = 0 }) {
     stopSession(id);
     throw err;
   }
+  const what = plan.target ? `convert to ${plan.target.height}p ${(plan.target.bitrate / 1e6).toFixed(1)} Mbps` : plan.mode;
+  console.log(`  ▶ ${path.basename(file)} — ${what}, ready in ${((Date.now() - s.startedAt) / 1000).toFixed(1)} s`);
   return { id, offset, mode: plan.mode, url: `/stream/${id}/index.m3u8` };
 }
 
@@ -149,7 +157,7 @@ export function touchSession(id) {
   try {
     durations = [...fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8').matchAll(/#EXTINF:([\d.]+)/g)].map(m => Number(m[1]));
   } catch { /* not written yet */ }
-  const firstKept = Math.max(0, s.lastSeg - KEEP_BEHIND);
+  const firstKept = Math.max(0, s.lastSeg - Math.round(KEEP_BEHIND / s.segment));
   const sum = arr => arr.reduce((a, b) => a + b, 0);
   return { alive: true, from: sum(durations.slice(0, firstKept)), to: sum(durations), done: s.done && !s.error };
 }
@@ -173,7 +181,8 @@ export function serveSessionFile(id, name, res) {
   if (m) {
     s.lastSeg = Math.max(s.lastSeg, Number(m[1]));
     // Free space behind the viewer.
-    for (let n = s.lastSeg - KEEP_BEHIND - 20; n < s.lastSeg - KEEP_BEHIND; n++) {
+    const keep = Math.round(KEEP_BEHIND / s.segment);
+    for (let n = s.lastSeg - keep - 20; n < s.lastSeg - keep; n++) {
       if (n >= 0) fs.rm(path.join(s.dir, `seg${String(n).padStart(5, '0')}.m4s`), { force: true }, () => {});
     }
   }
@@ -197,8 +206,8 @@ setInterval(() => {
     let produced = 0;
     try { produced = segCount(fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8')); } catch { continue; }
     const ahead = produced - s.lastSeg;
-    if (!s.paused && ahead > AHEAD_PAUSE) { s.proc.kill('SIGSTOP'); s.paused = true; }
-    else if (s.paused && ahead < AHEAD_RESUME) { s.proc.kill('SIGCONT'); s.paused = false; }
+    if (!s.paused && ahead * s.segment > AHEAD_PAUSE) { s.proc.kill('SIGSTOP'); s.paused = true; }
+    else if (s.paused && ahead * s.segment < AHEAD_RESUME) { s.proc.kill('SIGCONT'); s.paused = false; }
   }
 }, 2000).unref();
 
