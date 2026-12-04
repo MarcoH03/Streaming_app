@@ -11,7 +11,10 @@ import {
   saveProgress, setWatched, savePrefs, problemsView, libraryStats, filePath, isOnline,
 } from './lib/library.js';
 import { searchMeta } from './meta/index.js';
-import { planPlayback, DEFAULT_CAPS } from './stream/plan.js';
+import { planPlayback, pickTarget, fileBitrate, DEFAULT_CAPS } from './stream/plan.js';
+
+const SPEEDTEST_BYTES = 16 * 1024 * 1024;
+const NOISE = crypto.randomBytes(256 * 1024);
 import { startSession, stopSession, touchSession, serveSessionFile, stopAllSessions } from './stream/session.js';
 import { subtitleVtt } from './stream/subtitles.js';
 import { FFMPEG } from './lib/run.js';
@@ -89,12 +92,18 @@ route('POST', '/api/play', async (_, body) => {
     const s = f.probe.subtitles.find(x => `e${x.index}` === body.burnSubtitle);
     if (s && !s.text) burnIndex = s.index;
   }
-  const plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps });
+  // Too heavy for this device's connection (or the viewer picked a lower quality)? Send a lighter picture.
+  const source = { height: f.probe.video?.height || 0, bitrate: fileBitrate(f.size, f.probe.duration) };
+  const quality = ['auto', 'original'].includes(body.quality) ? body.quality : Number(body.quality) || 'auto';
+  const network = Number(body.network) > 0 ? Number(body.network) : null;
+  const target = pickTarget({ sourceBitrate: source.bitrate, sourceHeight: source.height, quality, network });
+  const plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target });
+  const about = { source, target, network, audioIndex: plan.audio?.index ?? null };
   if (plan.mode === 'direct' && !body.forceHls) {
-    return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, audioIndex: plan.audio?.index ?? null };
+    return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, ...about };
   }
   const s = await startSession({ fileId: f.id, file: filePath(f), probe: f.probe, plan, start: Math.max(0, Number(body.start) || 0) });
-  return { mode: plan.mode, url: s.url, offset: s.offset, sessionId: s.id, audioIndex: plan.audio?.index ?? null };
+  return { mode: plan.mode, url: s.url, offset: s.offset, sessionId: s.id, ...about };
 });
 
 route('POST', '/api/sessions/:id/ping', ({ id }) => touchSession(id));
@@ -245,6 +254,21 @@ const server = http.createServer(async (req, res) => {
     let m;
     if ((m = p.match(/^\/stream\/([a-f0-9]+)\/([\w.]+)$/))) {
       if (!serveSessionFile(m[1], m[2], res)) { res.writeHead(404); res.end(); }
+      return;
+    }
+    if (p === '/api/speedtest') {
+      // The app times this download to see how much video the connection can carry.
+      res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': SPEEDTEST_BYTES });
+      let sent = 0;
+      const more = () => {
+        while (sent < SPEEDTEST_BYTES) {
+          sent += NOISE.length;
+          if (!res.write(NOISE)) { res.once('drain', more); return; }
+        }
+        res.end();
+      };
+      res.on('close', () => { sent = SPEEDTEST_BYTES; });
+      more();
       return;
     }
     if ((m = p.match(/^\/api\/files\/(\w+)\/raw$/))) {
