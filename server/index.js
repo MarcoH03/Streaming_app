@@ -17,7 +17,7 @@ const SPEEDTEST_BYTES = 16 * 1024 * 1024;
 const NOISE = crypto.randomBytes(256 * 1024);
 import { startSession, stopSession, touchSession, serveSessionFile, stopAllSessions, sessionReport } from './stream/session.js';
 import { subtitleVtt } from './stream/subtitles.js';
-import { FFMPEG } from './lib/run.js';
+import { FFMPEG, FFPROBE, run } from './lib/run.js';
 
 const VERSION = '0.1.0';
 const PORT = Number(process.env.PORT) || settings.data.port || 8484;
@@ -97,8 +97,13 @@ route('POST', '/api/play', async (_, body) => {
   const quality = ['auto', 'original'].includes(body.quality) ? body.quality : Number(body.quality) || 'auto';
   const network = Number(body.network) > 0 ? Number(body.network) : null;
   const target = pickTarget({ sourceBitrate: source.bitrate, sourceHeight: source.height, quality, network });
-  const compat = !!body.compat;
-  const plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
+  let compat = !!body.compat;
+  let plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
+  // This device has refused repackaged streams before: build the standard version straight away.
+  if (body.preferCompat && plan.mode === 'remux') {
+    compat = true;
+    plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
+  }
   const about = { source, target, network, compat, audioIndex: plan.audio?.index ?? null };
   if (plan.mode === 'direct' && !body.forceHls) {
     return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, ...about };
@@ -109,7 +114,21 @@ route('POST', '/api/play', async (_, body) => {
 
 route('POST', '/api/sessions/:id/ping', ({ id }) => touchSession(id));
 // The app reports a video that didn't start, so the Terminal shows what the device saw.
-route('POST', '/api/report', (_, body) => {
+/** A one-line description of a file's picture and sound, read fresh with ffprobe, for the Terminal. */
+async function describeTracks(file, audioIndex) {
+  try {
+    const j = JSON.parse((await run(FFPROBE, ['-v', 'error', '-show_entries',
+      'format=format_name,start_time:stream=index,codec_type,codec_name,codec_tag_string,profile,level,pix_fmt,has_b_frames,r_frame_rate,field_order,color_transfer,channels,channel_layout,sample_rate,start_time,width,height',
+      '-of', 'json', file], { timeout: 20_000 })).toString());
+    const v = j.streams.find(x => x.codec_type === 'video');
+    const a = j.streams.find(x => x.index === audioIndex) || j.streams.find(x => x.codec_type === 'audio');
+    const vs = v ? `${v.codec_name} ${v.profile || ''} level ${v.level} ${v.pix_fmt} ${v.width}x${v.height} ${v.r_frame_rate} fps, b-frames ${v.has_b_frames}, tag ${v.codec_tag_string}, starts ${v.start_time}${v.field_order && v.field_order !== 'progressive' ? `, ${v.field_order}` : ''}${v.color_transfer ? `, ${v.color_transfer}` : ''}` : 'no picture';
+    const as = a ? `${a.codec_name} ${a.profile || ''} ${a.channel_layout || `${a.channels}ch`} ${a.sample_rate} Hz, starts ${a.start_time}` : 'no sound';
+    return `${j.format.format_name} · picture: ${vs} · sound: ${as}`;
+  } catch (err) { return `couldn't read the file: ${err.message}`; }
+}
+
+route('POST', '/api/report', async (_, body) => {
   const f = db.data.files[body.fileId];
   const srv = body.sessionId ? sessionReport(body.sessionId) : null;
   const v = body.video || {};
@@ -117,6 +136,8 @@ route('POST', '/api/report', (_, body) => {
   console.log(`  ⚠ ${f ? path.basename(f.rel) : body.fileId} didn't start on ${device} after ${body.waited} s (${body.mode}${body.compat ? ', compatible version' : ''})`);
   console.log(`    video: ready ${v.readyState}, network ${v.networkState}, error ${v.error || 'none'}, buffered ${v.buffered || 'nothing'}, at ${v.currentTime}`);
   if (srv) console.log(`    device downloaded: playlist ×${srv.playlist}, init ×${srv.init}, ${srv.segments} pieces${srv.error ? `; ffmpeg: ${srv.error}` : ''}`);
+  if (srv) console.log(`    sent: picture ${srv.copyVideo ? 'as is' : 'converted'}, sound ${srv.copyAudio ? 'as is' : 'converted to AAC'}`);
+  if (f) console.log(`    file: ${await describeTracks(filePath(f), srv?.audioIndex)}`);
   if (body.next) console.log(`    → ${body.next}`);
   return { ok: true };
 });

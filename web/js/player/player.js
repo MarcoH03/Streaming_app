@@ -14,6 +14,18 @@ import { measureNetwork, forgetNetwork } from './network.js';
 
 const HEIGHTS = [1080, 720, 480, 360];
 
+// Videos this device refused as repackaged streams. After two, it gets the standard version for every
+// repackaged video (only while Quality is Auto; picking Original tries the file as it is again).
+const refused = {
+  has: id => local.get('compatFiles', []).includes(id),
+  add(id) {
+    const list = [...new Set([id, ...local.get('compatFiles', [])])].slice(0, 300);
+    local.set('compatFiles', list);
+    if (list.length >= 2) local.set('compatRemux', true);
+  },
+  all: () => local.get('compatRemux', false),
+};
+
 const probe = document.createElement('video');
 const NATIVE_HLS = !!probe.canPlayType('application/vnd.apple.mpegurl');
 
@@ -116,7 +128,7 @@ export function Player({ fileId, start = 0 }) {
   }
 
   /** (Re)start the stream at an absolute position with the given audio track / burned-in subtitle. */
-  async function load(at, aIdx, burn, { compat = session.current?.compat || false } = {}) {
+  async function load(at, aIdx, burn, { compat = session.current?.compat || (quality === 'auto' && refused.has(fileId)) } = {}) {
     setLoading(true);
     setError(null);
     clearTimeout(watchdog.current);
@@ -127,10 +139,11 @@ export function Player({ fileId, start = 0 }) {
       started.current = false;
       const wanted = quality === 'auto' && autoCap.current ? autoCap.current : quality;
       const network = wanted === 'auto' ? await measureNetwork() : null;
-      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network, compat });
-      session.current = { ...r, audioIndex: aIdx, burn, compat };
+      const preferCompat = quality === 'auto' && refused.all();
+      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network, compat, preferCompat });
+      session.current = { ...r, audioIndex: aIdx, burn, compat: r.compat };
       const s = session.current;
-      watchdog.current = setTimeout(() => notStarted(s, at), compat ? 25_000 : 12_000);
+      watchdog.current = setTimeout(() => earlyCheck(s, at), 7000);
       setStream(r);
       setReady(r.mode === 'direct' ? null : { from: r.offset, to: r.offset });
       setTime(at);
@@ -162,12 +175,24 @@ export function Player({ fileId, start = 0 }) {
     return { readyState: v?.readyState, networkState: v?.networkState, currentTime: v?.currentTime?.toFixed(1),
       error: v?.error ? `${v.error.code}${v.error.message ? ` ${v.error.message}` : ''}` : null, buffered: ranges };
   }
-  function notStarted(s, at) {
+  /** At 7 s: if the device has fetched plenty of the stream but has nothing to show, it's refusing it. */
+  async function earlyCheck(s, at) {
+    const v = video.current;
+    if (started.current || session.current !== s || !v) return;
+    const nothing = v.readyState < 2 && (!v.buffered || v.buffered.length === 0);
+    const r = s.sessionId && nothing ? await api.ping(s.sessionId).catch(() => null) : null;
+    if (session.current !== s || started.current) return;
+    if (r?.served >= 4) notStarted(s, at, 7);
+    else watchdog.current = setTimeout(() => notStarted(s, at, s.compat ? 25 : 12), (s.compat ? 18 : 5) * 1000);
+  }
+
+  function notStarted(s, at, waited) {
     const v = video.current;
     if (started.current || session.current !== s || !v) return;
     if (v.readyState >= 3 && v.paused && !v.error) return; // loaded fine, just waiting for a tap on Play
-    const report = { fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited: s.compat ? 25 : 12, ua: navigator.userAgent, video: describeVideo() };
+    const report = { fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited, ua: navigator.userAgent, video: describeVideo() };
     if (!s.compat) {
+      if (s.mode === 'remux') refused.add(fileId);
       api.report({ ...report, next: 'retrying with a compatible version' });
       toast('Still loading… trying a more compatible version', 3500);
       load(at, s.audioIndex ?? null, s.burn ?? null, { compat: true });
@@ -193,6 +218,7 @@ export function Player({ fileId, start = 0 }) {
       if (started.current && s.mode !== 'direct') recover(`video error ${v.error.code}`); // a hiccup mid-film: same stream again
       else if (!s.compat) {
         // Refused before playing anything: this device doesn't accept the stream as it is.
+        if (s.mode === 'remux') refused.add(fileId);
         report('retrying with a compatible version');
         toast('Trying a more compatible version…', 3000);
         load(abs(), s.audioIndex ?? null, s.burn ?? null, { compat: true });
