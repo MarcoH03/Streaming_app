@@ -57,6 +57,10 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
   const args = ['-hide_banner', '-loglevel', 'error', '-nostdin'];
   if (start > 0) args.push('-ss', start.toFixed(3));
   args.push('-i', file);
+  // Starting mid-file with the picture copied, ffmpeg can only begin at a keyframe, often seconds
+  // before the time asked for: keep the file's own timestamps so we can read where it really begins
+  // (otherwise subtitles run ahead). Converted streams start on the exact frame and don't need this.
+  if (start > 0 && plan.copyVideo) args.push('-copyts', ...(plan.ts ? ['-muxdelay', '0', '-muxpreload', '0'] : []));
 
   if (v) {
     if (plan.copyVideo) {
@@ -103,6 +107,25 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
   return args;
 }
 
+/** Earliest timestamp in the first piece of a session (seconds in the file's own timeline). */
+async function firstPieceStart(dir, ts) {
+  let probeFile = path.join(dir, 'seg00000.ts');
+  try {
+    if (!ts) {
+      // An fMP4 piece can't be read without its init part in front of it.
+      probeFile = path.join(dir, 'first-probe.mp4');
+      fs.writeFileSync(probeFile, Buffer.concat([fs.readFileSync(path.join(dir, 'init.mp4')), fs.readFileSync(path.join(dir, 'seg00000.m4s'))]));
+    }
+    const out = (await run(FFPROBE, ['-v', 'error', '-show_entries', 'stream=start_time', '-of', 'csv=p=0', probeFile], { timeout: 15_000 })).toString();
+    const starts = out.split('\n').map(Number).filter(x => Number.isFinite(x) && x > 0);
+    return starts.length ? Math.min(...starts) : null;
+  } catch {
+    return null;
+  } finally {
+    if (!ts) fs.rm(probeFile, { force: true }, () => {});
+  }
+}
+
 const segCount = playlist => (playlist.match(/#EXTINF/g) || []).length;
 
 /**
@@ -127,15 +150,18 @@ async function waitForSegments(s, timeout = 60_000) {
 
 export async function startSession({ fileId, file, probe, plan, start = 0 }) {
   let offset = start;
+  let seekTo = start;
   if (start > 0 && plan.copyVideo && probe.video) {
     const k = await keyframeBefore(file, probe.video.index, start);
-    if (k !== null) offset = k;
+    // ffmpeg quietly seeks ~0.13 s earlier than asked when the video has B-frames, which from a keyframe
+    // lands on the one before it (often 10 s back). Asking a little after the keyframe lands on it.
+    if (k !== null) { offset = k; seekTo = k + 0.2; }
   }
   const id = crypto.randomBytes(8).toString('hex');
   const dir = path.join(HLS_DIR, id);
   fs.mkdirSync(dir, { recursive: true });
   const segment = plan.copyVideo ? SEGMENT_COPY : SEGMENT_CONVERT;
-  const args = await buildArgs({ file, probe, plan, start: offset, dir, segment });
+  const args = await buildArgs({ file, probe, plan, start: seekTo, dir, segment });
   const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, segment, startedAt: Date.now(), name: path.basename(file), mode: plan.target ? 'convert' : plan.mode,
     target: plan.copyVideo ? TARGET_COPY : TARGET_CONVERT, served: { playlist: 0, init: 0, segments: 0 }, paused: false, done: false, error: null, stderr: '' };
@@ -151,6 +177,12 @@ export async function startSession({ fileId, file, probe, plan, start = 0 }) {
   } catch (err) {
     stopSession(id);
     throw err;
+  }
+  if (offset > 0 && plan.copyVideo) {
+    // The player's clock starts at 0 where the first piece starts: that moment in the file is the offset.
+    const real = await firstPieceStart(dir, plan.ts);
+    if (real !== null) offset = Math.max(0, real - (probe.startTime || 0));
+    s.offset = offset;
   }
   const what = plan.target ? `convert to ${plan.target.height}p ${(plan.target.bitrate / 1e6).toFixed(1)} Mbps` : plan.mode;
   s.plan = plan;
