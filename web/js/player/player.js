@@ -24,7 +24,11 @@ const refused = {
 };
 
 const probe = document.createElement('video');
-const NATIVE_HLS = !!probe.canPlayType('application/vnd.apple.mpegurl');
+// The browser's own HLS player is used on Apple devices (where it's the best one) and where the app's
+// player can't run. Chrome has its own now too, but it runs converted streams seconds off its clock
+// (subtitles drift), so Chrome keeps the app's player.
+const NATIVE_HLS = !!probe.canPlayType('application/vnd.apple.mpegurl')
+  && (/Apple/.test(navigator.vendor) || !(window.ManagedMediaSource || window.MediaSource));
 
 /** What this device can decode, so the server only converts what it must. */
 function deviceCaps() {
