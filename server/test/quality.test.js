@@ -29,4 +29,9 @@ test('a lighter target turns copy into convert', () => {
   assert.equal(p.mode, 'convert');
   assert.equal(p.copyAudio, false); // 5.1 → stereo AAC on a slow link
   assert.equal(fileBitrate(150e6, 200), 6e6);
+
+  const c = planPlayback(probe, { compat: true });
+  assert.equal(c.mode, 'convert');
+  assert.equal(c.copyAudio, false);
+  assert.equal(c.stereo, true);
 });

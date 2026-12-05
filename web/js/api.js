@@ -21,6 +21,7 @@ export const api = {
   play: body => request('POST', '/api/play', body),
   ping: id => request('POST', `/api/sessions/${id}/ping`),
   stop: id => request('DELETE', `/api/sessions/${id}`).catch(() => {}),
+  report: body => request('POST', '/api/report', body).catch(() => {}),
   progress: body => request('POST', '/api/progress', body).catch(() => {}),
   watched: (fileIds, watched) => request('POST', '/api/watched', { fileIds, watched }),
   prefs: (itemId, prefs) => request('POST', `/api/prefs/${itemId}`, prefs).catch(() => {}),

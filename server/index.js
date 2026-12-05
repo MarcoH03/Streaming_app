@@ -15,7 +15,7 @@ import { planPlayback, pickTarget, fileBitrate, DEFAULT_CAPS } from './stream/pl
 
 const SPEEDTEST_BYTES = 16 * 1024 * 1024;
 const NOISE = crypto.randomBytes(256 * 1024);
-import { startSession, stopSession, touchSession, serveSessionFile, stopAllSessions } from './stream/session.js';
+import { startSession, stopSession, touchSession, serveSessionFile, stopAllSessions, sessionReport } from './stream/session.js';
 import { subtitleVtt } from './stream/subtitles.js';
 import { FFMPEG } from './lib/run.js';
 
@@ -97,8 +97,9 @@ route('POST', '/api/play', async (_, body) => {
   const quality = ['auto', 'original'].includes(body.quality) ? body.quality : Number(body.quality) || 'auto';
   const network = Number(body.network) > 0 ? Number(body.network) : null;
   const target = pickTarget({ sourceBitrate: source.bitrate, sourceHeight: source.height, quality, network });
-  const plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target });
-  const about = { source, target, network, audioIndex: plan.audio?.index ?? null };
+  const compat = !!body.compat;
+  const plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
+  const about = { source, target, network, compat, audioIndex: plan.audio?.index ?? null };
   if (plan.mode === 'direct' && !body.forceHls) {
     return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, ...about };
   }
@@ -107,6 +108,18 @@ route('POST', '/api/play', async (_, body) => {
 });
 
 route('POST', '/api/sessions/:id/ping', ({ id }) => touchSession(id));
+// The app reports a video that didn't start, so the Terminal shows what the device saw.
+route('POST', '/api/report', (_, body) => {
+  const f = db.data.files[body.fileId];
+  const srv = body.sessionId ? sessionReport(body.sessionId) : null;
+  const v = body.video || {};
+  const device = /iPhone/.test(body.ua) ? 'iPhone' : /iPad/.test(body.ua) ? 'iPad' : /Chrome\//.test(body.ua) ? 'Chrome' : /Safari\//.test(body.ua) ? 'Safari' : 'browser';
+  console.log(`  ⚠ ${f ? path.basename(f.rel) : body.fileId} didn't start on ${device} after ${body.waited} s (${body.mode}${body.compat ? ', compatible version' : ''})`);
+  console.log(`    video: ready ${v.readyState}, network ${v.networkState}, error ${v.error || 'none'}, buffered ${v.buffered || 'nothing'}, at ${v.currentTime}`);
+  if (srv) console.log(`    device downloaded: playlist ×${srv.playlist}, init ×${srv.init}, ${srv.segments} pieces${srv.error ? `; ffmpeg: ${srv.error}` : ''}`);
+  if (body.next) console.log(`    → ${body.next}`);
+  return { ok: true };
+});
 route('DELETE', '/api/sessions/:id', ({ id }) => { stopSession(id); return { ok: true }; });
 
 route('POST', '/api/progress', (_, body) => {
