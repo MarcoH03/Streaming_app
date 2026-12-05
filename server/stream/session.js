@@ -147,6 +147,7 @@ export async function startSession({ fileId, file, probe, plan, start = 0 }) {
     throw err;
   }
   const what = plan.target ? `convert to ${plan.target.height}p ${(plan.target.bitrate / 1e6).toFixed(1)} Mbps` : plan.mode;
+  s.plan = plan;
   console.log(`  ▶ ${path.basename(file)} — ${what}, ready in ${((Date.now() - s.startedAt) / 1000).toFixed(1)} s`);
   return { id, offset, mode: plan.mode, url: `/stream/${id}/index.m3u8` };
 }
@@ -171,7 +172,7 @@ export function touchSession(id) {
   } catch { /* not written yet */ }
   const firstKept = Math.max(0, s.lastSeg - Math.round(KEEP_BEHIND / s.segment));
   const sum = arr => arr.reduce((a, b) => a + b, 0);
-  return { alive: true, from: sum(durations.slice(0, firstKept)), to: sum(durations), done: s.done && !s.error };
+  return { alive: true, from: sum(durations.slice(0, firstKept)), to: sum(durations), done: s.done && !s.error, served: s.served.segments };
 }
 
 /** Serve index.m3u8 / init.mp4 / segNNNNN.m4s of a session. Returns false if not found. */
@@ -237,7 +238,7 @@ export function stopAllSessions() {
 export function sessionReport(id) {
   const s = sessions.get(id);
   if (!s) return null;
-  return { name: s.name, mode: s.mode, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
+  return { name: s.name, mode: s.mode, copyVideo: s.plan?.copyVideo, copyAudio: s.plan?.copyAudio, audioIndex: s.plan?.audio?.index, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
 }
 
 export const activeSessions = () => [...sessions.values()].map(s => ({ id: s.id, fileId: s.fileId, paused: s.paused, done: s.done }));
