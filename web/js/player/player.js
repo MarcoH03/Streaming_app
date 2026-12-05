@@ -14,16 +14,13 @@ import { measureNetwork, forgetNetwork } from './network.js';
 
 const HEIGHTS = [1080, 720, 480, 360];
 
-// Videos this device refused as repackaged streams. After two, it gets the standard version for every
-// repackaged video (only while Quality is Auto; picking Original tries the file as it is again).
+// Videos this device refused as they are: next time they start straight in the compatible version
+// (only while Quality is Auto; picking Original tries the file as it is again). Refusals remembered
+// before Apple devices got MPEG-TS pieces are forgotten: those videos play as they are now.
+try { localStorage.removeItem('hc:compatFiles'); localStorage.removeItem('hc:compatRemux'); } catch { /* private mode */ }
 const refused = {
-  has: id => local.get('compatFiles', []).includes(id),
-  add(id) {
-    const list = [...new Set([id, ...local.get('compatFiles', [])])].slice(0, 300);
-    local.set('compatFiles', list);
-    if (list.length >= 2) local.set('compatRemux', true);
-  },
-  all: () => local.get('compatRemux', false),
+  has: id => local.get('refusedFiles', []).includes(id),
+  add: id => local.set('refusedFiles', [...new Set([id, ...local.get('refusedFiles', [])])].slice(0, 300)),
 };
 
 const probe = document.createElement('video');
@@ -139,8 +136,7 @@ export function Player({ fileId, start = 0 }) {
       started.current = false;
       const wanted = quality === 'auto' && autoCap.current ? autoCap.current : quality;
       const network = wanted === 'auto' ? await measureNetwork() : null;
-      const preferCompat = quality === 'auto' && refused.all();
-      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network, compat, preferCompat });
+      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network, compat });
       session.current = { ...r, audioIndex: aIdx, burn, compat: r.compat };
       const s = session.current;
       watchdog.current = setTimeout(() => earlyCheck(s, at), 7000);
@@ -587,7 +583,17 @@ const mbps = b => `${b >= 10e6 ? Math.round(b / 1e6) : (b / 1e6).toFixed(1)} Mbp
 function QualityRow({ stream, quality, onQuality }) {
   const src = stream?.source;
   if (!src?.height) return null;
-  const now = stream.target ? `${stream.target.height}p` : `${src.height}p`;
+  const out = stream.sending;
+  const now = out ? (out.original ? 'original' : `${out.height}p`) : stream.target ? `${stream.target.height}p` : `${src.height}p`;
+  const WHY = {
+    network: 'made lighter to fit your Wi-Fi',
+    compatible: 'compatible version, because this device refused the file as it is',
+    subtitles: 'converted to draw the picture subtitles in',
+    format: 'converted, because this device can’t play the file’s format',
+  };
+  const status = !out ? '' : out.original
+    ? `Now: the file’s own picture (${src.height}p), untouched${out.audio === 'aac' ? '; sound converted for this device' : ''}`
+    : `Now: ${out.height}p, ${WHY[out.why] || 'converted'}`;
   const options = [
     { q: 'auto', label: 'Auto', sub: quality === 'auto' ? `now ${now}` : 'fits your Wi-Fi' },
     { q: 'original', label: 'Original', sub: `${src.height}p · ${mbps(src.bitrate)}` },
@@ -599,6 +605,7 @@ function QualityRow({ stream, quality, onQuality }) {
       <div class="quality-opts">
         ${options.map(o => html`<button class=${'chip' + (o.q === quality ? ' on' : '')} onClick=${() => onQuality(o.q)}>${o.label}${o.sub && html`<small>${o.sub}</small>`}</button>`)}
       </div>
+      ${status && html`<small class="muted">${status}</small>`}
       ${stream.network && html`<small class="muted">Connection ≈ ${mbps(stream.network)}</small>`}
     </div>`;
 }

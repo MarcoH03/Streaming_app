@@ -104,7 +104,12 @@ route('POST', '/api/play', async (_, body) => {
     compat = true;
     plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
   }
-  const about = { source, target, network, compat, audioIndex: plan.audio?.index ?? null };
+  // What the device actually gets, for the player's Quality panel.
+  const outHeight = plan.copyVideo ? source.height
+    : Math.min(source.height || 1080, compat ? Math.min(target?.height || 720, 720) : target?.height || 1080);
+  const why = plan.copyVideo ? null : compat ? 'compatible' : target ? 'network' : burnIndex !== null ? 'subtitles' : 'format';
+  const sending = { original: plan.copyVideo, height: outHeight, why, audio: plan.copyAudio ? 'original' : 'aac' };
+  const about = { source, target, network, compat, sending, audioIndex: plan.audio?.index ?? null };
   if (plan.mode === 'direct' && !body.forceHls) {
     return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, ...about };
   }
