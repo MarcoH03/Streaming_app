@@ -34,7 +34,7 @@ function deviceCaps() {
   const MS = window.ManagedMediaSource || window.MediaSource;
   // canPlayType's "maybe" is a guess (Chrome says it for AC3 and then fails), so only trust a sure answer.
   const ok = t => (MS?.isTypeSupported ? MS.isTypeSupported(t) : probe.canPlayType(t) === 'probably');
-  return { hevc: ok('video/mp4; codecs="hvc1.1.6.L123.B0"'), ac3: ok('audio/mp4; codecs="ac-3"'), eac3: ok('audio/mp4; codecs="ec-3"') };
+  return { hevc: ok('video/mp4; codecs="hvc1.1.6.L123.B0"'), ac3: ok('audio/mp4; codecs="ac-3"'), eac3: ok('audio/mp4; codecs="ec-3"'), appleHls: NATIVE_HLS && /Apple/.test(navigator.vendor) };
 }
 const CAPS = deviceCaps();
 
@@ -190,7 +190,7 @@ export function Player({ fileId, start = 0 }) {
     const v = video.current;
     if (started.current || session.current !== s || !v) return;
     if (v.readyState >= 3 && v.paused && !v.error) return; // loaded fine, just waiting for a tap on Play
-    const report = { fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited, ua: navigator.userAgent, video: describeVideo() };
+    const report = { fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited, ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo() };
     if (!s.compat) {
       if (s.mode === 'remux') refused.add(fileId);
       api.report({ ...report, next: 'retrying with a compatible version' });
@@ -213,7 +213,7 @@ export function Player({ fileId, start = 0 }) {
     const failed = () => {
       if (!v.error || !session.current) return;
       const s = session.current;
-      const report = next => api.report({ fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited: 0, ua: navigator.userAgent, video: describeVideo(), next });
+      const report = next => api.report({ fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited: 0, ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo(), next });
       clearTimeout(watchdog.current);
       if (started.current && s.mode !== 'direct') recover(`video error ${v.error.code}`); // a hiccup mid-film: same stream again
       else if (!s.compat) {
