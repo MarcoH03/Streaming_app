@@ -35,3 +35,14 @@ test('a lighter target turns copy into convert', () => {
   assert.equal(c.copyAudio, false);
   assert.equal(c.stereo, true);
 });
+
+test('Apple players get MPEG-TS for H.264, fMP4 for HEVC', () => {
+  const base = { container: 'matroska,webm', audio: [{ index: 1, codec: 'aac', channels: 2 }], subtitles: [] };
+  const h264 = { ...base, video: { index: 0, codec: 'h264', profile: 'High', pixFmt: 'yuv420p', height: 720 } };
+  const hevc = { ...base, video: { index: 0, codec: 'hevc', profile: 'Main', pixFmt: 'yuv420p', height: 720 } };
+  const apple = { hevc: true, ac3: true, eac3: true, appleHls: true };
+  assert.equal(planPlayback(h264, { caps: apple }).ts, true);
+  assert.equal(planPlayback(hevc, { caps: apple }).ts, false);
+  assert.equal(planPlayback(hevc, { caps: apple, compat: true }).ts, true); // converted to H.264
+  assert.equal(planPlayback(h264, { caps: { hevc: false, ac3: false, eac3: false, appleHls: false } }).ts, false);
+});

@@ -65,7 +65,8 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
     } else {
       const filters = [];
       if (v.interlaced) filters.push('yadif');
-      const maxH = plan.target?.height || 1080;
+      // The compatible version is kept at 720p so the Mac's processor keeps up without the hardware encoder.
+      const maxH = plan.compat ? Math.min(plan.target?.height || 720, 720) : plan.target?.height || 1080;
       filters.push(`scale=-2:'min(ih,${maxH})'`, 'format=yuv420p');
       if (plan.burnIndex !== null) {
         // Picture subtitles (Blu-ray PGS / DVD) drawn onto the video, scaled to the video's size.
@@ -73,9 +74,12 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
       } else {
         args.push('-map', `0:${v.index}`, '-vf', filters.join(','));
       }
-      const br = plan.target?.bitrate || bitrateFor(Math.min(v.height || 1080, 1080));
-      const enc = await videoEncoder();
-      if (enc === 'h264_videotoolbox') args.push('-c:v', 'h264_videotoolbox', '-b:v', String(br), '-maxrate', String(br * 1.5), '-profile:v', 'high');
+      const br = plan.compat ? Math.min(plan.target?.bitrate || 4_000_000, 4_000_000) : plan.target?.bitrate || bitrateFor(Math.min(v.height || 1080, 1080));
+      const enc = plan.compat ? 'libx264' : await videoEncoder();
+      if (plan.compat) {
+        // Plain x264 output: the most widely decodable H.264 there is.
+        args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-maxrate', String(br), '-bufsize', String(br * 2), '-profile:v', 'high', '-level:v', '4.0', '-pix_fmt', 'yuv420p');
+      } else if (enc === 'h264_videotoolbox') args.push('-c:v', 'h264_videotoolbox', '-b:v', String(br), '-maxrate', String(br * 1.5), '-profile:v', 'high');
       else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', String(br), '-bufsize', String(br * 2), '-profile:v', 'high');
       args.push('-force_key_frames', `expr:gte(t,n_forced*${segment})`);
     }
@@ -89,9 +93,11 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
   args.push(
     '-sn', '-dn', '-map_metadata', '-1', '-map_chapters', '-1', '-max_muxing_queue_size', '4096',
     '-f', 'hls', '-hls_time', String(segment), '-hls_list_size', '0', '-hls_playlist_type', 'event',
-    '-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4',
+    // Apple's own player gets MPEG-TS pieces, the original HLS format every iPhone and iPad plays.
+    // fMP4 is kept for HEVC (Apple requires it) and for the app's own player in other browsers.
+    ...(plan.ts ? ['-hls_segment_type', 'mpegts'] : ['-hls_segment_type', 'fmp4', '-hls_fmp4_init_filename', 'init.mp4']),
     '-hls_flags', 'independent_segments+temp_file',
-    '-hls_segment_filename', path.join(dir, 'seg%05d.m4s'),
+    '-hls_segment_filename', path.join(dir, plan.ts ? 'seg%05d.ts' : 'seg%05d.m4s'),
     path.join(dir, 'index.m3u8'),
   );
   return args;
@@ -178,7 +184,7 @@ export function touchSession(id) {
 /** Serve index.m3u8 / init.mp4 / segNNNNN.m4s of a session. Returns false if not found. */
 export function serveSessionFile(id, name, res) {
   const s = sessions.get(id);
-  if (!s || !/^(index\.m3u8|init\.mp4|seg\d{5}\.m4s)$/.test(name)) return false;
+  if (!s || !/^(index\.m3u8|init\.mp4|seg\d{5}\.(?:m4s|ts))$/.test(name)) return false;
   s.lastAccess = Date.now();
   const file = path.join(s.dir, name);
   if (name === 'index.m3u8') {
@@ -208,7 +214,7 @@ export function serveSessionFile(id, name, res) {
   let stat;
   try { stat = fs.statSync(file); } catch { return false; }
   res.writeHead(200, {
-    'Content-Type': name.endsWith('.mp4') || name.endsWith('.m4s') ? 'video/mp4' : 'application/octet-stream',
+    'Content-Type': name.endsWith('.ts') ? 'video/mp2t' : name.endsWith('.mp4') || name.endsWith('.m4s') ? 'video/mp4' : 'application/octet-stream',
     'Content-Length': stat.size,
     'Cache-Control': 'no-store',
   });
@@ -238,7 +244,7 @@ export function stopAllSessions() {
 export function sessionReport(id) {
   const s = sessions.get(id);
   if (!s) return null;
-  return { name: s.name, mode: s.mode, copyVideo: s.plan?.copyVideo, copyAudio: s.plan?.copyAudio, audioIndex: s.plan?.audio?.index, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
+  return { name: s.name, mode: s.mode, format: s.plan?.ts ? 'MPEG-TS' : 'fMP4', copyVideo: s.plan?.copyVideo, copyAudio: s.plan?.copyAudio, audioIndex: s.plan?.audio?.index, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
 }
 
 export const activeSessions = () => [...sessions.values()].map(s => ({ id: s.id, fileId: s.fileId, paused: s.paused, done: s.done }));

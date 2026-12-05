@@ -76,5 +76,8 @@ export function planPlayback(probe, { audioIndex = null, burnIndex = null, caps 
     burnIndex,
     target,
     stereo: compat || (!!target && target.bitrate < 2_000_000),
+    compat,
+    // Apple's built-in player (Safari, iPhone, iPad) gets MPEG-TS pieces for H.264; HEVC must stay in fMP4.
+    ts: !!caps.appleHls && !(copyVideo && v?.codec !== 'h264'),
   };
 }
