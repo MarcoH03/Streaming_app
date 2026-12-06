@@ -1,6 +1,6 @@
 // HLS sessions: one ffmpeg process per player that writes 4-second segments into a temp folder.
 // Seeking past what's been produced starts a new session at that time (the app handles that).
-// ffmpeg is paused when it's far ahead of the viewer, and old segments are deleted, so a 2-hour
+// ffmpeg slows to the viewer's pace when far ahead, and old segments are deleted, so a 2-hour
 // Blu-ray never fills your disk.
 import fs from 'node:fs';
 import path from 'node:path';
@@ -19,8 +19,11 @@ const SEGMENT_CONVERT = 2;
 // at 5 and later needs 10), so the playlist always announces a fixed, generous value instead.
 const TARGET_COPY = 15;         // copied segments end on the file's keyframes: up to ~4 s + one keyframe gap
 const TARGET_CONVERT = 3;
-const AHEAD_PAUSE = 300;        // pause ffmpeg when 5 min ahead of the viewer…
-const AHEAD_RESUME = 180;       // …and resume at 3 min
+// How far ffmpeg may run ahead of the viewer. Past AHEAD_FREE it is slowed to about the viewer's pace
+// rather than stopped: a growing playlist that stops changing looks dead to Apple's player (after ~1.5
+// target durations), which then never looks at it again and freezes once it has played what it had.
+const AHEAD_FREE = Number(process.env.HC_AHEAD_FREE) || 300;    // full speed up to 5 min ahead…
+const AHEAD_MAX = Number(process.env.HC_AHEAD_MAX) || 1800;     // …then one piece at a time, up to 30 min (a long pause)
 const KEEP_BEHIND = 600;        // delete segments more than 10 min behind
 const IDLE_MS = 120_000;        // end sessions nobody has touched for 2 min
 
@@ -239,8 +242,9 @@ export function serveSessionFile(id, name, res) {
     s.lastSeg = Math.max(s.lastSeg, Number(m[1]));
     // Free space behind the viewer.
     const keep = Math.round(KEEP_BEHIND / s.segment);
+    const ext = s.plan?.ts ? 'ts' : 'm4s';
     for (let n = s.lastSeg - keep - 20; n < s.lastSeg - keep; n++) {
-      if (n >= 0) fs.rm(path.join(s.dir, `seg${String(n).padStart(5, '0')}.m4s`), { force: true }, () => {});
+      if (n >= 0) fs.rm(path.join(s.dir, `seg${String(n).padStart(5, '0')}.${ext}`), { force: true }, () => {});
     }
   }
   let stat;
@@ -254,19 +258,29 @@ export function serveSessionFile(id, name, res) {
   return true;
 }
 
-// Housekeeping: throttle ffmpeg and end abandoned sessions.
+// Housekeeping: pace ffmpeg and end abandoned sessions.
+const durationsOf = playlist => [...playlist.matchAll(/#EXTINF:([\d.]+)/g)].map(m => Number(m[1]));
+const pause = s => { if (!s.paused) { s.proc.kill('SIGSTOP'); s.paused = true; } };
+const resume = s => { if (s.paused) { s.proc.kill('SIGCONT'); s.paused = false; } };
 setInterval(() => {
   const now = Date.now();
   for (const s of sessions.values()) {
     if (now - s.lastAccess > IDLE_MS) { stopSession(s.id); continue; }
     if (s.done) continue;
-    let produced = 0;
-    try { produced = segCount(fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8')); } catch { continue; }
-    const ahead = produced - s.lastSeg;
-    if (!s.paused && ahead * s.segment > AHEAD_PAUSE) { s.proc.kill('SIGSTOP'); s.paused = true; }
-    else if (s.paused && ahead * s.segment < AHEAD_RESUME) { s.proc.kill('SIGCONT'); s.paused = false; }
+    let d;
+    try { d = durationsOf(fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8')); } catch { continue; }
+    if (d.length !== s.pieces) { s.pieces = d.length; s.grewAt = now; }
+    const produced = d.reduce((a, b) => a + b, 0);
+    const watched = d.slice(0, s.lastSeg + 1).reduce((a, b) => a + b, 0);  // up to the last piece the player fetched
+    const ahead = produced - watched;
+    if (ahead < AHEAD_FREE) resume(s);
+    else if (ahead > AHEAD_MAX) pause(s);
+    // Far ahead: let one more piece through every piece-length, so the playlist keeps moving at about
+    // the speed of watching without filling the disk.
+    else if (s.paused && now - s.grewAt >= s.segment * 1000) { s.pausedAt = s.pieces; resume(s); }
+    else if (!s.paused && s.pieces > (s.pausedAt ?? -1)) { s.pausedAt = s.pieces; pause(s); }
   }
-}, 2000).unref();
+}, 500).unref();
 
 export function stopAllSessions() {
   for (const id of [...sessions.keys()]) stopSession(id);
@@ -276,7 +290,9 @@ export function stopAllSessions() {
 export function sessionReport(id) {
   const s = sessions.get(id);
   if (!s) return null;
-  return { name: s.name, mode: s.mode, format: s.plan?.ts ? 'MPEG-TS' : 'fMP4', copyVideo: s.plan?.copyVideo, copyAudio: s.plan?.copyAudio, audioIndex: s.plan?.audio?.index, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
+  let made = null;
+  try { made = s.offset + durationsOf(fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8')).reduce((a, b) => a + b, 0); } catch { /* not yet */ }
+  return { made, name: s.name, mode: s.mode, format: s.plan?.ts ? 'MPEG-TS' : 'fMP4', copyVideo: s.plan?.copyVideo, copyAudio: s.plan?.copyAudio, audioIndex: s.plan?.audio?.index, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
 }
 
 export const activeSessions = () => [...sessions.values()].map(s => ({ id: s.id, fileId: s.fileId, paused: s.paused, done: s.done }));
