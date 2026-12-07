@@ -139,7 +139,11 @@ export function Player({ fileId, start = 0 }) {
       const prev = session.current?.sessionId;
       stalls.current.settled = false;
       started.current = false;
-      const wanted = quality === 'auto' && autoCap.current ? autoCap.current : quality;
+      // After the video kept stopping, a lighter size is used, except when the viewer chose Original and
+      // gets the file's picture untouched (with subtitles drawn in it's converted anyway).
+      const cap = autoCap.current;
+      const capOk = cap && (quality === 'auto' || (typeof quality === 'number' && cap < quality) || (quality === 'original' && burn !== null));
+      const wanted = capOk ? cap : quality;
       const network = wanted === 'auto' ? await measureNetwork() : null;
       const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network, compat });
       session.current = { ...r, audioIndex: aIdx, burn, compat: r.compat };
@@ -176,6 +180,8 @@ export function Player({ fileId, start = 0 }) {
     return { readyState: v?.readyState, networkState: v?.networkState, currentTime: v?.currentTime?.toFixed(1),
       error: v?.error ? `${v.error.code}${v.error.message ? ` ${v.error.message}` : ''}` : null, buffered: ranges };
   }
+  /** Send a report to the Mac's Terminal, waiting (briefly) so it's read before the stream is replaced. */
+  const reportNow = body => Promise.race([api.report(body), new Promise(r => setTimeout(r, 1500))]);
   /** At 7 s: if the device has fetched plenty of the stream but has nothing to show, it's refusing it. */
   async function earlyCheck(s, at) {
     const v = video.current;
@@ -183,19 +189,40 @@ export function Player({ fileId, start = 0 }) {
     const nothing = v.readyState < 2 && (!v.buffered || v.buffered.length === 0);
     const r = s.sessionId && nothing ? await api.ping(s.sessionId).catch(() => null) : null;
     if (session.current !== s || started.current) return;
-    if (r?.served >= 4) notStarted(s, at, 7);
+    // Several whole pieces arrived and nothing shows: refused. (Pieces still arriving means a slow connection.)
+    if ((r?.received ?? r?.served) >= 4) notStarted(s, at, 7);
     else watchdog.current = setTimeout(() => notStarted(s, at, s.compat ? 25 : 12), (s.compat ? 18 : 5) * 1000);
   }
 
-  function notStarted(s, at, waited) {
+  async function notStarted(s, at, waited) {
     const v = video.current;
     if (started.current || session.current !== s || !v) return;
     if (v.readyState >= 3 && v.paused && !v.error) return; // loaded fine, just waiting for a tap on Play
-    const report = { fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, waited, ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo() };
+    const report = { fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, audioIndex: s.audioIndex, waited, ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo() };
+    // Some of it already loaded: this device plays the stream fine, it's just arriving too slowly.
+    // That calls for a lighter stream (or more patience), not a "more compatible" one.
+    const b = v.buffered;
+    const slow = !v.error && b?.length > 0 && b.end(b.length - 1) > 0.5;
+    if (slow) {
+      const next = lighterStep(s);
+      if (next) {
+        await reportNow({ ...report, next: `loading too slowly for the connection: trying ${next}p` });
+        if (session.current !== s || started.current) return;
+        stepDown();
+        return;
+      }
+      if (!s.waitedLonger) {
+        s.waitedLonger = true;
+        api.report({ ...report, next: 'loading slowly: waiting longer' });
+        watchdog.current = setTimeout(() => notStarted(s, at, waited + 15), 15_000);
+        return;
+      }
+    }
     if (!s.compat) {
-      if (s.mode === 'remux') refused.add(fileId);
-      api.report({ ...report, next: 'retrying with a compatible version' });
-      toast('Still loading… trying a more compatible version', 3500);
+      if (s.mode === 'remux' && !slow) refused.add(fileId);
+      await reportNow({ ...report, next: slow ? 'still too slow: trying the lighter compatible version' : 'retrying with a compatible version' });
+      if (session.current !== s || started.current) return;
+      toast(slow ? 'Loading slowly… trying a lighter version' : 'Still loading… trying a more compatible version', 3500);
       load(at, s.audioIndex ?? null, s.burn ?? null, { compat: true });
     } else {
       api.report({ ...report, next: 'gave up' });
@@ -263,11 +290,17 @@ export function Player({ fileId, start = 0 }) {
     const ranDry = v && session.current?.mode !== 'direct' && bufferedAhead(v) < 1.5 && duration && abs() < duration - 10;
     if (!ranDry) wantPlay.current = false;
   }
-  function restartStuck() {
+  async function restartStuck() {
     const s = session.current, v = video.current;
     if (!s || recovering.current || swapping.current) return;
     lastMove.current = { t: v?.currentTime ?? -1, at: Date.now() };
-    api.report({ fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, stoppedAt: abs(), ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo(), next: 'restarted the stream from there' }).catch(() => {});
+    // Stopped with almost nothing left to play: the Wi-Fi isn't keeping up with this stream, and the same
+    // stream again would stop again. Continue a size lighter if there is one.
+    const lighter = v && bufferedAhead(v) < 5 ? lighterStep(s) : null;
+    await reportNow({ fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, audioIndex: s.audioIndex, stoppedAt: abs(), ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo(),
+      next: lighter ? `the connection isn’t keeping up: continuing at ${lighter}p` : 'restarted the stream from there' });
+    if (session.current !== s) return;
+    if (lighter && stepDown()) return;
     recover('stopped by itself');
   }
   useEffect(() => {
@@ -299,17 +332,24 @@ export function Player({ fileId, start = 0 }) {
   }, [quality]);
 
   /** Auto quality, like YouTube: if the video keeps stopping to load, continue one step lower. */
+  /** The next lighter size for this stream, or null (none left, or the viewer wants the untouched original). */
+  function lighterStep(s = session.current) {
+    if (!s?.source?.height || s.mode === 'direct') return null;
+    if (quality !== 'auto' && s.sending?.original) return null;
+    const now = s.sending?.height || s.target?.height || s.source.height;
+    return HEIGHTS.find(h => h < now * 0.95) || null;
+  }
   function stepDown() {
     const s = session.current;
-    if (quality !== 'auto' || !s?.source?.height) return;
-    const now = s.target?.height || s.source.height;
-    const next = HEIGHTS.find(h => h < now * 0.95);
-    if (!next) return;
+    const next = lighterStep(s);
+    if (!next || swapping.current) return false; // a switch already under way: don't stack another
+    clearTimeout(stalls.current.timer);
     autoCap.current = next;
     forgetNetwork();
     stalls.current.list = [];
     toast(`Switching to ${next}p so the video stops pausing`, 3500);
     load(abs(), s.audioIndex ?? null, s.burn ?? null);
+    return true;
   }
   function onWaiting() {
     setLoading(true);
@@ -679,7 +719,7 @@ function QualityRow({ stream, quality, onQuality }) {
   };
   const status = !out ? '' : out.original
     ? `Now: the file’s own picture (${src.height}p), untouched${out.audio === 'aac' ? '; sound converted for this device' : ''}`
-    : `Now: ${out.height}p, ${WHY[out.why] || 'converted'}`;
+    : `Now: ${out.height}p, ${WHY[out.why] || 'converted'}${out.bitrate ? ` · ${mbps(out.bitrate)}` : ''}`;
   const options = [
     { q: 'auto', label: 'Auto', sub: quality === 'auto' ? `now ${now}` : 'fits your Wi-Fi' },
     { q: 'original', label: 'Original', sub: `${src.height}p · ${mbps(src.bitrate)}` },
