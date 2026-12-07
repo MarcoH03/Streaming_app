@@ -102,7 +102,7 @@ function EpisodeRow({ e, isNext, onChanged }) {
 
   return html`
     <div class=${cls} role=${available ? 'button' : undefined} tabindex=${available ? 0 : -1}
-      onClick=${play} onKeyDown=${ev => ev.key === 'Enter' && play()} aria-disabled=${!available}
+      onClick=${play} onKeyDown=${ev => ev.key === 'Enter' && ev.target === ev.currentTarget && play()} aria-disabled=${!available}
       data-airs=${e.upcoming ? `Airs ${fmtDate(e.airDate)}` : ''}>
       <div class="ep-num">${e.number}</div>
       <div class="ep-thumb">

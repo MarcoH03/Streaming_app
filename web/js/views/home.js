@@ -4,6 +4,7 @@ import { useStore } from '../store.js';
 import { Poster, Row, Icon, Spinner, epCode, fmtTime } from '../ui.js';
 import { playFile } from '../nav.js';
 import { playItem, HeroBackground, TitleArt } from './common.js';
+import { TV } from '../tv.js';
 
 export function HomeView() {
   const { library, status, error } = useStore();
@@ -85,6 +86,6 @@ function ContinueCard({ c }) {
         <div class="play-overlay"><span class="play-circle"><${Icon} name="play" size=${20} /></span></div>
         ${pct > 0 && html`<div class="card-progress"><i style=${`width:${pct * 100}%`}></i></div>`}
       </button>
-      <a class="wide-meta" href=${`#/${c.type === 'movie' ? 'movie' : 'show'}/${c.itemId}`}><b>${c.title}</b><span>${sub}</span></a>
+      <a class="wide-meta" tabindex=${TV ? -1 : undefined} href=${`#/${c.type === 'movie' ? 'movie' : 'show'}/${c.itemId}`}><b>${c.title}</b><span>${sub}</span></a>
     </div>`;
 }

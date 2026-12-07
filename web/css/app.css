@@ -327,3 +327,36 @@ code { background: #0d0d0d; padding: 1px 5px; border-radius: 4px; font-size: 13p
 
 .picker-bar { position: sticky; top: -16px; z-index: 1; margin: -16px -16px 0; padding: 12px 16px; background: #181818; border-bottom: 1px solid var(--line); display: grid; gap: 10px; }
 .picker-path { font-size: 13px; color: var(--text2); word-break: break-all; }
+
+/* ---------- Projector (remote control, seen from the sofa) ----------
+   The launcher's page is 960×540: the focus has to be obvious from 3 m, text a little larger, and the
+   first row has to show below the billboard without scrolling. */
+.tv :focus { outline: 3px solid #fff; outline-offset: 3px; }
+.tv .input:focus { outline: 3px solid #fff; border-color: #fff; }
+.tv .row-arrow, .tv .tabbar { display: none !important; }
+.tv .scroller { scroll-snap-type: none; padding-top: 14px; padding-bottom: 16px; }
+.tv .poster-card:focus { transform: scale(1.08); z-index: 2; box-shadow: 0 8px 28px rgba(0,0,0,.7); }
+.tv .wide-thumb:focus { transform: scale(1.05); z-index: 2; transition: transform .2s; }
+.tv .wide-thumb:focus .play-overlay, .tv .ep.playable:focus .play-overlay { opacity: 1; }
+.tv .ep.playable:focus { background: var(--bg3); outline-offset: -3px; }
+.tv .btn:focus, .tv .round-btn:focus { transform: scale(1.06); }
+.tv .btn-gray:focus, .tv .btn-line:focus { background: #fff; color: #000; }
+.tv .chip:focus, .tv .seg button:focus { outline-offset: 2px; }
+.tv .navlinks a:focus, .tv .brand:focus { outline-offset: 6px; border-radius: 2px; }
+.tv .list-row:focus, .tv .result:focus, .tv .folder-row:focus, .tv .extra:focus { background: var(--bg3); outline-offset: -3px; }
+.tv .player .ctrl-btn:focus, .tv .player .ctrl-big:focus { background: rgba(255,255,255,.22); outline: 3px solid #fff; outline-offset: 0; }
+.tv .track-opt:focus { color: #fff; background: rgba(255,255,255,.14); outline-offset: -3px; }
+
+.tv .navlinks { font-size: 16px; }
+.tv .grid-label, .tv .wide-meta span, .tv .small, .tv .ep-overview, .tv .avail { font-size: 15px; }
+.tv .wide-meta { font-size: 16px; }
+.tv .billboard { height: 64vh; min-height: 0; }
+.tv .billboard-content { bottom: 22%; gap: 10px; }
+.tv .billboard-logo { max-height: 100px; }
+.tv .billboard-title { font-size: 40px; }
+.tv .billboard-overview { -webkit-line-clamp: 2; font-size: 16px; }
+.tv .rows { margin-top: -6vh; }
+.tv .detail-hero { min-height: 0; }
+.tv .detail-content { padding-top: calc(var(--nav-h) + 24px); gap: 10px; }
+.tv .detail-overview { -webkit-line-clamp: 3; }
+.tv .toasts { bottom: 24px; }

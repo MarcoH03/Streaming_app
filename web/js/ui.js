@@ -1,5 +1,6 @@
 // Shared building blocks: icons, posters, sheets, toasts and formatting helpers.
 import { html, useState, useEffect, useRef } from './vendor/preact-htm.js';
+import { TV, onBack, focusFirstIn, focusEl } from './tv.js';
 
 // ---------- Icons (SF Symbols-like strokes) ----------
 const PATHS = {
@@ -96,11 +97,27 @@ let seq = 0;
 /** Opens a modal sheet. render(close) returns its content. Returns close(). */
 export function openSheet(render) {
   const id = ++seq;
-  const close = () => { overlays = overlays.filter(o => o.id !== id); emit(); };
+  // On the projector the remote's focus moves into the sheet, and back to the button that opened it.
+  const opener = TV ? document.activeElement : null;
+  const close = () => {
+    if (!overlays.some(o => o.id === id)) return;
+    overlays = overlays.filter(o => o.id !== id);
+    emit();
+    if (opener?.isConnected) setTimeout(() => focusEl(opener), 30);
+  };
   overlays = [...overlays, { id, render: () => render(close), close }];
   emit();
+  if (TV) setTimeout(() => { const all = document.querySelectorAll('.backdrop'); if (all.length) focusFirstIn(all[all.length - 1]); }, 60);
   return close;
 }
+
+/** Close the sheet on top, if any. */
+export function closeTopOverlay() {
+  if (!overlays.length) return false;
+  overlays[overlays.length - 1].close();
+  return true;
+}
+onBack(closeTopOverlay, 2);
 
 export function toast(text, ms = 2800) {
   const id = ++seq;

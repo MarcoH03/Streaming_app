@@ -446,8 +446,13 @@ export async function mediaInfo(fileId) {
     fileId, itemId: f.itemId, type: item?.type, title: meta?.title || item?.title || baseName(f.rel),
     episode, next, backdrop: meta?.backdrop || null, poster: meta?.poster || null,
     name: baseName(f.rel), duration: p.duration || 0, offline: !isOnline(f.libId), error: p.error || null,
-    video: p.video ? { codec: p.video.codec, width: p.video.width, height: p.video.height, hdr: p.video.hdr } : null,
-    audio: (p.audio || []).map(a => ({ index: a.index, codec: a.codec, channels: a.channels, lang: a.lang, title: a.title, default: a.default, commentary: a.commentary })),
+    // Container, size and the codec details below let a player that decodes files itself (the projector)
+    // know up front whether it can play the file as it is (10-bit, DTS, too heavy for the Wi-Fi…).
+    container: p.container || '', size: f.size || p.size || 0,
+    bitrate: p.duration > 0 ? Math.round(((f.size || p.size || 0) * 8) / p.duration) : 0,
+    video: p.video ? { codec: p.video.codec, width: p.video.width, height: p.video.height, hdr: p.video.hdr,
+      profile: p.video.profile || '', pixFmt: p.video.pixFmt || '', interlaced: !!p.video.interlaced } : null,
+    audio: (p.audio || []).map(a => ({ index: a.index, codec: a.codec, profile: a.profile || '', channels: a.channels, lang: a.lang, title: a.title, default: a.default, commentary: a.commentary })),
     subtitles: [
       ...(p.subtitles || []).map(s => ({ id: `e${s.index}`, lang: s.lang, title: s.title, forced: s.forced, sdh: s.sdh, default: s.default, text: s.text, codec: s.codec })),
       ...f.subs.map((s, i) => ({ id: `x${i}`, lang: s.lang, title: s.label || 'External', forced: s.forced, sdh: s.sdh, default: false, text: true, codec: s.codec })),

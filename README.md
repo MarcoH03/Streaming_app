@@ -59,6 +59,20 @@ Same Wi-Fi → Safari → open the address shown in **Settings → Open on Your 
 
 On the Mac itself just bookmark `http://localhost:8484` in Safari (*Add to Dock* needs macOS 14 Sonoma).
 
+## On the projector
+
+Open Home Cinema from the projector's launcher. The app notices it's on the projector and becomes
+remote-friendly:
+
+- **Arrows** move a large white focus from poster to poster; each row remembers where you were.
+  **OK** opens or plays; **Back** closes what's on top (a menu, the player), then goes back a page,
+  and on Home returns to the launcher.
+- Videos open in the **projector's own player**, which plays most files as they are (MKV, surround
+  sound, Blu-ray subtitles), so the Mac does less work. Settings → *This Projector* switches to the web
+  player if a video doesn't play right.
+- The server **announces itself on the Wi-Fi** as “Home Cinema (your Mac's name)”, so the projector finds
+  it even if the Mac gets a new address (Bonjour; set `HC_NO_BONJOUR=1` to turn it off).
+
 ## How to name folders
 
 ```
