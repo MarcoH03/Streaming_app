@@ -133,14 +133,16 @@ async function describeTracks(file, audioIndex) {
   } catch (err) { return `couldn't read the file: ${err.message}`; }
 }
 
+const clock = sec => `${Math.floor(sec / 60)}:${String(Math.floor(sec % 60)).padStart(2, '0')}`;
 route('POST', '/api/report', async (_, body) => {
   const f = db.data.files[body.fileId];
   const srv = body.sessionId ? sessionReport(body.sessionId) : null;
   const v = body.video || {};
   const device = /iPhone/.test(body.ua) ? 'iPhone' : /iPad/.test(body.ua) || (/Macintosh/.test(body.ua) && body.touch > 1) ? 'iPad' : /Chrome\//.test(body.ua) ? 'Chrome' : /Safari\//.test(body.ua) ? 'Safari' : 'browser';
-  console.log(`  ⚠ ${f ? path.basename(f.rel) : body.fileId} didn't start on ${device} after ${body.waited} s (${body.mode}${body.compat ? ', compatible version' : ''})`);
+  const what = body.stoppedAt != null ? `stopped by itself at ${clock(body.stoppedAt)} on ${device}` : `didn't start on ${device} after ${body.waited} s`;
+  console.log(`  ⚠ ${f ? path.basename(f.rel) : body.fileId} ${what} (${body.mode}${body.compat ? ', compatible version' : ''})`);
   console.log(`    video: ready ${v.readyState}, network ${v.networkState}, error ${v.error || 'none'}, buffered ${v.buffered || 'nothing'}, at ${v.currentTime}`);
-  if (srv) console.log(`    device downloaded: playlist ×${srv.playlist}, init ×${srv.init}, ${srv.segments} pieces${srv.error ? `; ffmpeg: ${srv.error}` : ''}`);
+  if (srv) console.log(`    device downloaded: playlist ×${srv.playlist}, init ×${srv.init}, ${srv.segments} pieces${srv.error ? `; ffmpeg: ${srv.error}` : ''}${srv.made != null ? `; stream made up to ${clock(srv.made)}` : ''}`);
   if (srv) console.log(`    sent: picture ${srv.copyVideo ? 'as is' : 'converted'}, sound ${srv.copyAudio ? 'as is' : 'converted to AAC'}, ${srv.format} pieces`);
   if (f) console.log(`    file: ${await describeTracks(filePath(f), srv?.audioIndex)}`);
   if (body.next) console.log(`    → ${body.next}`);

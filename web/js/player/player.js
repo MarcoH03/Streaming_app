@@ -244,6 +244,44 @@ export function Player({ fileId, start = 0 }) {
     recovering.current = false;
   }
 
+  // Safety net: Apple's player can freeze mid-film without saying it's loading (and even report itself
+  // paused). If the picture hasn't moved for a while although nobody paused it, start again from there.
+  const wantPlay = useRef(true);
+  const lastMove = useRef({ t: -1, at: 0 });
+  function bufferedAhead(v) {
+    for (let i = 0; i < v.buffered.length; i++) {
+      if (v.buffered.start(i) <= v.currentTime + 0.2 && v.buffered.end(i) >= v.currentTime) return v.buffered.end(i) - v.currentTime;
+    }
+    return 0;
+  }
+  function onPauseEvent() {
+    setPlaying(false);
+    saveProgress();
+    const v = video.current;
+    // A pause with nothing left to play, before the end, is the player running dry, not the viewer.
+    const ranDry = v && session.current?.mode !== 'direct' && bufferedAhead(v) < 1.5 && duration && abs() < duration - 10;
+    if (!ranDry) wantPlay.current = false;
+  }
+  function restartStuck() {
+    const s = session.current, v = video.current;
+    if (!s || recovering.current || swapping.current) return;
+    lastMove.current = { t: v?.currentTime ?? -1, at: Date.now() };
+    api.report({ fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, stoppedAt: abs(), ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo(), next: 'restarted the stream from there' }).catch(() => {});
+    recover('stopped by itself');
+  }
+  useEffect(() => {
+    const t = setInterval(() => {
+      const v = video.current, s = session.current, now = Date.now();
+      const moved = v && Math.abs(v.currentTime - lastMove.current.t) > 0.05;
+      if (!v || !s || s.mode === 'direct' || !started.current || !wantPlay.current || v.seeking || moved || swapping.current || recovering.current) {
+        lastMove.current = { t: v?.currentTime ?? -1, at: now };
+        return;
+      }
+      if (now - lastMove.current.at > 12_000 && duration && abs() < duration - 5) restartStuck();
+    }, 1000);
+    return () => clearInterval(t);
+  }, [duration]);
+
   // ---------- quality ----------
 
   function setQuality(q) {
@@ -422,7 +460,7 @@ export function Player({ fileId, start = 0 }) {
   }
   useEffect(() => { if (!playing || panel || dragging) { clearTimeout(hideTimer.current); setControls(true); } else poke(); }, [playing, panel, dragging]);
 
-  const togglePlay = () => { const v = video.current; if (!v) return; if (v.paused) v.play().catch(() => {}); else v.pause(); };
+  const togglePlay = () => { const v = video.current; if (!v) return; if (v.paused) v.play().catch(() => {}); else { wantPlay.current = false; v.pause(); } };
   const toggleFullscreen = () => {
     const el = wrap.current;
     if (document.fullscreenElement || document.webkitFullscreenElement) (document.exitFullscreen || document.webkitExitFullscreen).call(document);
@@ -474,7 +512,7 @@ export function Player({ fileId, start = 0 }) {
     });
     const ms = navigator.mediaSession;
     ms.setActionHandler('play', () => video.current.play());
-    ms.setActionHandler('pause', () => video.current.pause());
+    ms.setActionHandler('pause', () => { wantPlay.current = false; video.current.pause(); });
     ms.setActionHandler('seekbackward', () => seek(abs() - 10));
     ms.setActionHandler('seekforward', () => seek(abs() + 10));
     try { ms.setActionHandler('seekto', d => seek(d.seekTime)); } catch { /* not supported */ }
@@ -491,6 +529,8 @@ export function Player({ fileId, start = 0 }) {
   }, [countdown]);
 
   const onEnded = () => {
+    // A stream that "ends" well before the end of the film has stalled: carry on from there.
+    if (session.current && session.current.mode !== 'direct' && duration && abs() < duration - 10) { restartStuck(); return; }
     setPlaying(false);
     if (info) api.progress({ fileId, position: info.duration, duration: info.duration });
     if (info?.next) setCountdown(8);
@@ -516,7 +556,7 @@ export function Player({ fileId, start = 0 }) {
     <div ref=${wrap} class=${'player' + (controls ? ' show-controls' : ' hide-cursor')} onPointerMove=${e => e.pointerType === 'mouse' && poke()}
       onPointerUp=${e => { if (!controls) { if (e.pointerType === 'mouse') togglePlay(); poke(); } }}>
       <video ref=${video} playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"
-        onPlay=${() => setPlaying(true)} onPause=${() => { setPlaying(false); saveProgress(); }}
+        onPlay=${() => { setPlaying(true); wantPlay.current = true; }} onPause=${onPauseEvent}
         onWaiting=${onWaiting} onPlaying=${onPlayingNow} onCanPlay=${() => setLoading(false)}
         onTimeUpdate=${onTime} onEnded=${onEnded}
         onError=${onVideoError}></video>
