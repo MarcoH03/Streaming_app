@@ -128,7 +128,7 @@ main { min-height: 100vh; min-height: 100dvh; padding-bottom: 48px; }
 .row-arrow.left { left: 0; } .row-arrow.right { right: 0; }
 @media (hover: none) { .row-arrow { display: none; } }
 
-.poster-card { width: clamp(112px, 13.5vw, 210px); position: relative; border-radius: var(--radius); overflow: hidden; background: var(--bg2); transition: transform .25s; }
+.poster-card { display: block; width: clamp(112px, 13.5vw, 210px); position: relative; border-radius: var(--radius); overflow: hidden; background: var(--bg2); transition: transform .25s; }
 .poster-card::before, .wide-thumb::before, .ep-thumb::before { content: ''; display: block; padding-top: 150%; }
 .wide-thumb::before, .ep-thumb::before { padding-top: 56.25%; }
 .poster-card:hover { transform: scale(1.04); z-index: 2; }
