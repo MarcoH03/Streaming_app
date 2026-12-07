@@ -71,3 +71,17 @@ test('HEVC 10-bit is converted only when a device says it can’t do Main 10', (
   assert.equal(planPlayback(p, { caps: { hevc: true } }).copyVideo, true);
   assert.equal(planPlayback(p, { caps: { hevc: true, hevcMain10: false } }).copyVideo, false);
 });
+
+test('a converted picture is never heavier than the file it comes from', async () => {
+  const { videoBitrate } = await import('../stream/plan.js');
+  // A 1080p film of about 5 Mbps (2 h, 4.5 GB), converted to draw in picture subtitles.
+  const probe = { duration: 7200, size: 4.5e9, video: { codec: 'h264', height: 802 } };
+  const burn = videoBitrate(probe, { burnIndex: 3 });
+  assert.ok(burn <= 5.5e6 && burn >= 4.5e6, `got ${burn}`);
+  // Each lighter size is lighter than the last.
+  const at720 = videoBitrate(probe, { target: { height: 720, bitrate: 4e6 } });
+  const at480 = videoBitrate(probe, { target: { height: 480, bitrate: 1.8e6 } });
+  assert.ok(burn > at720 && at720 > at480, `${burn} ${at720} ${at480}`);
+  // A heavy Blu-ray remux keeps the normal 1080p rate.
+  assert.equal(videoBitrate({ duration: 7200, size: 30e9, video: { height: 1080 } }, {}), 10e6);
+});

@@ -8,6 +8,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { CACHE_DIR } from '../lib/config.js';
 import { run, FFMPEG, FFPROBE, videoEncoder } from '../lib/run.js';
+import { videoBitrate } from './plan.js';
 
 const HLS_DIR = path.join(CACHE_DIR, 'hls');
 // Converted streams use short segments so a phone can start after a couple of seconds of video.
@@ -25,7 +26,10 @@ const TARGET_CONVERT = 3;
 const AHEAD_FREE = Number(process.env.HC_AHEAD_FREE) || 300;    // full speed up to 5 min ahead…
 const AHEAD_MAX = Number(process.env.HC_AHEAD_MAX) || 1800;     // …then one piece at a time, up to 30 min (a long pause)
 const KEEP_BEHIND = 600;        // delete segments more than 10 min behind
-const IDLE_MS = 120_000;        // end sessions nobody has touched for 2 min
+// A phone that shows something else for a while (an alarm, a call, the lock screen) stops checking in.
+// Its stream is paused after a minute without contact and only ended after 15, so it can carry on.
+const QUIET_MS = 60_000;
+const IDLE_MS = 15 * 60_000;
 
 const sessions = new Map();
 
@@ -47,12 +51,6 @@ async function keyframeBefore(file, streamIndex, t) {
     }
     return best;
   } catch { return null; }
-}
-
-function bitrateFor(height) {
-  if (height <= 576) return 2_500_000;
-  if (height <= 720) return 5_000_000;
-  return 10_000_000;
 }
 
 async function buildArgs({ file, probe, plan, start, dir, segment }) {
@@ -81,7 +79,7 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
       } else {
         args.push('-map', `0:${v.index}`, '-vf', filters.join(','));
       }
-      const br = plan.compat ? Math.min(plan.target?.bitrate || 4_000_000, 4_000_000) : plan.target?.bitrate || bitrateFor(Math.min(v.height || 1080, 1080));
+      const br = plan.videoBitrate || videoBitrate(probe, plan);
       const enc = plan.compat ? 'libx264' : await videoEncoder();
       if (plan.compat) {
         // Plain x264 output: the most widely decodable H.264 there is.
@@ -167,7 +165,7 @@ export async function startSession({ fileId, file, probe, plan, start = 0 }) {
   const args = await buildArgs({ file, probe, plan, start: seekTo, dir, segment });
   const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'] });
   const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, segment, startedAt: Date.now(), name: path.basename(file), mode: plan.target ? 'convert' : plan.mode,
-    target: plan.copyVideo ? TARGET_COPY : TARGET_CONVERT, served: { playlist: 0, init: 0, segments: 0 }, paused: false, done: false, error: null, stderr: '' };
+    target: plan.copyVideo ? TARGET_COPY : TARGET_CONVERT, served: { playlist: 0, init: 0, segments: 0, received: 0 }, paused: false, done: false, error: null, stderr: '' };
   proc.stderr.on('data', d => { s.stderr = (s.stderr + d).slice(-4000); });
   proc.on('error', err => { s.error = err.code === 'ENOENT' ? 'ffmpeg is not installed' : err.message; s.done = true; });
   proc.on('close', code => {
@@ -213,7 +211,7 @@ export function touchSession(id) {
   } catch { /* not written yet */ }
   const firstKept = Math.max(0, s.lastSeg - Math.round(KEEP_BEHIND / s.segment));
   const sum = arr => arr.reduce((a, b) => a + b, 0);
-  return { alive: true, from: sum(durations.slice(0, firstKept)), to: sum(durations), done: s.done && !s.error, served: s.served.segments };
+  return { alive: true, from: sum(durations.slice(0, firstKept)), to: sum(durations), done: s.done && !s.error, served: s.served.segments, received: s.served.received };
 }
 
 /** Serve index.m3u8 / init.mp4 / segNNNNN.m4s of a session. Returns false if not found. */
@@ -254,6 +252,8 @@ export function serveSessionFile(id, name, res) {
     'Content-Length': stat.size,
     'Cache-Control': 'no-store',
   });
+  // Pieces fully delivered (not just asked for): on a slow connection the two differ a lot.
+  if (m) res.on('finish', () => { s.served.received++; });
   fs.createReadStream(file).pipe(res);
   return true;
 }
@@ -267,6 +267,7 @@ setInterval(() => {
   for (const s of sessions.values()) {
     if (now - s.lastAccess > IDLE_MS) { stopSession(s.id); continue; }
     if (s.done) continue;
+    if (now - s.lastAccess > QUIET_MS) { pause(s); continue; }
     let d;
     try { d = durationsOf(fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8')); } catch { continue; }
     if (d.length !== s.pieces) { s.pieces = d.length; s.grewAt = now; }
@@ -292,7 +293,9 @@ export function sessionReport(id) {
   if (!s) return null;
   let made = null;
   try { made = s.offset + durationsOf(fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8')).reduce((a, b) => a + b, 0); } catch { /* not yet */ }
-  return { made, name: s.name, mode: s.mode, format: s.plan?.ts ? 'MPEG-TS' : 'fMP4', copyVideo: s.plan?.copyVideo, copyAudio: s.plan?.copyAudio, audioIndex: s.plan?.audio?.index, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
+  const why = !s.plan || s.plan.copyVideo ? null : s.plan.compat ? 'compatible version' : s.plan.burnIndex !== null ? 'subtitles drawn in'
+    : s.plan.target ? `lighter, ${s.plan.target.height}p` : 'format the device can’t play';
+  return { made, why, videoBitrate: s.plan?.copyVideo ? null : s.plan?.videoBitrate, name: s.name, mode: s.mode, format: s.plan?.ts ? 'MPEG-TS' : 'fMP4', copyVideo: s.plan?.copyVideo, copyAudio: s.plan?.copyAudio, audioIndex: s.plan?.audio?.index, ...s.served, ageSec: Math.round((Date.now() - s.startedAt) / 1000), error: s.error };
 }
 
 export const activeSessions = () => [...sessions.values()].map(s => ({ id: s.id, fileId: s.fileId, paused: s.paused, done: s.done }));

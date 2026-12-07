@@ -15,6 +15,22 @@ export const LADDER = [
 export const fileBitrate = (size, duration) => (duration > 0 ? Math.round((size * 8) / duration) : 0);
 
 /**
+ * Bits per second for a converted picture (to draw in subtitles, to fit the Wi-Fi, a format the device
+ * can't play…): by picture size, within the chosen step, and never more than the file itself carries.
+ * Re-encoding can't add detail, so going above the original only makes the stream harder for the Wi-Fi.
+ */
+export function videoBitrate(probe, plan, size = probe.size) {
+  const srcH = probe.video?.height || 1080;
+  const outH = Math.min(srcH, 1080, plan.target?.height || Infinity, plan.compat ? 720 : Infinity);
+  let br = plan.target?.bitrate || (outH <= 576 ? 2_500_000 : outH <= 720 ? 5_000_000 : 10_000_000);
+  if (plan.compat) br = Math.min(br, 4_000_000);
+  // A smaller picture needs proportionally less: each step down really is lighter than the one before.
+  const source = fileBitrate(size, probe.duration);
+  if (source > 0) br = Math.min(br, Math.max(800_000, Math.round(source * 1.1 * (outH / srcH) ** 2)));
+  return br;
+}
+
+/**
  * Should this stream be made lighter, and to what?
  * @param quality    'auto' | 'original' | a height (1080, 720, 480, 360) chosen by the viewer
  * @param network    measured speed to the device in bits/s (null when unknown, e.g. on the Mac itself)

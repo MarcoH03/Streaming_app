@@ -12,7 +12,7 @@ import {
   saveProgress, setWatched, savePrefs, problemsView, libraryStats, filePath, isOnline,
 } from './lib/library.js';
 import { searchMeta } from './meta/index.js';
-import { planPlayback, pickTarget, fileBitrate, DEFAULT_CAPS, LADDER } from './stream/plan.js';
+import { planPlayback, pickTarget, fileBitrate, videoBitrate, DEFAULT_CAPS, LADDER } from './stream/plan.js';
 
 const SPEEDTEST_BYTES = 16 * 1024 * 1024;
 const NOISE = crypto.randomBytes(256 * 1024);
@@ -112,11 +112,12 @@ route('POST', '/api/play', async (_, body) => {
     compat = true;
     plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
   }
+  if (!plan.copyVideo) plan.videoBitrate = videoBitrate(f.probe, plan, f.size);
   // What the device actually gets, for the player's Quality panel.
   const outHeight = plan.copyVideo ? source.height
     : Math.min(source.height || 1080, compat ? Math.min(target?.height || 720, 720) : target?.height || 1080);
   const why = plan.copyVideo ? null : compat ? 'compatible' : screenCap ? 'screen' : target ? 'network' : burnIndex !== null ? 'subtitles' : 'format';
-  const sending = { original: plan.copyVideo, height: outHeight, why, audio: plan.copyAudio ? 'original' : 'aac' };
+  const sending = { original: plan.copyVideo, height: outHeight, why, audio: plan.copyAudio ? 'original' : 'aac', bitrate: plan.videoBitrate || null };
   const about = { source, target, network, compat, sending, audioIndex: plan.audio?.index ?? null };
   if (plan.mode === 'direct' && !body.forceHls) {
     return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, ...about };
@@ -150,9 +151,9 @@ route('POST', '/api/report', async (_, body) => {
   const what = body.stoppedAt != null ? `stopped by itself at ${clock(body.stoppedAt)} on ${device}` : `didn't start on ${device} after ${body.waited} s`;
   console.log(`  ⚠ ${f ? path.basename(f.rel) : body.fileId} ${what} (${body.mode}${body.compat ? ', compatible version' : ''})`);
   console.log(`    video: ready ${v.readyState}, network ${v.networkState}, error ${v.error || 'none'}, buffered ${v.buffered || 'nothing'}, at ${v.currentTime}`);
-  if (srv) console.log(`    device downloaded: playlist ×${srv.playlist}, init ×${srv.init}, ${srv.segments} pieces${srv.error ? `; ffmpeg: ${srv.error}` : ''}${srv.made != null ? `; stream made up to ${clock(srv.made)}` : ''}`);
-  if (srv) console.log(`    sent: picture ${srv.copyVideo ? 'as is' : 'converted'}, sound ${srv.copyAudio ? 'as is' : 'converted to AAC'}, ${srv.format} pieces`);
-  if (f) console.log(`    file: ${await describeTracks(filePath(f), srv?.audioIndex)}`);
+  if (srv) console.log(`    device downloaded: playlist ×${srv.playlist}, init ×${srv.init}, ${srv.segments} pieces (${srv.received} fully received)${srv.error ? `; ffmpeg: ${srv.error}` : ''}${srv.made != null ? `; stream made up to ${clock(srv.made)}` : ''}`);
+  if (srv) console.log(`    sent: picture ${srv.copyVideo ? 'as is' : `converted (${srv.why}${srv.videoBitrate ? `, ${(srv.videoBitrate / 1e6).toFixed(1)} Mbps` : ''})`}, sound ${srv.copyAudio ? 'as is' : 'converted to AAC'}, ${srv.format} pieces`);
+  if (f) console.log(`    file: ${await describeTracks(filePath(f), srv?.audioIndex ?? body.audioIndex)}`);
   if (body.next) console.log(`    → ${body.next}`);
   return { ok: true };
 });
