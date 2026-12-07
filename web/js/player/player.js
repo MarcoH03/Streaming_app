@@ -11,6 +11,7 @@ import { closePlayer, playFile } from '../nav.js';
 import { Icon, Spinner, fmtTime, langName, sameLang, channelsLabel, epCode, toast } from '../ui.js';
 import { parseVtt, cueAt } from './vtt.js';
 import { measureNetwork, forgetNetwork } from './network.js';
+import { TV, moveFocus, onBack, focusEl } from '../tv.js';
 
 const HEIGHTS = [1080, 720, 480, 360];
 
@@ -480,9 +481,19 @@ export function Player({ fileId, start = 0 }) {
     const onKey = e => {
       if (e.target.tagName === 'INPUT') return;
       poke();
-      if (e.key === ' ' || e.key === 'k') { e.preventDefault(); togglePlay(); }
-      else if (e.key === 'ArrowLeft') { e.preventDefault(); seek(abs() - 10); }
-      else if (e.key === 'ArrowRight') { e.preventDefault(); seek(abs() + 10); }
+      // With a remote (projector): once the controls show, the arrows move between them and OK presses
+      // the focused one. Otherwise ←/→ skip 10 s, OK pauses, ↑/↓ bring up the controls.
+      const onControl = TV && wrap.current?.contains(document.activeElement) && document.activeElement !== wrap.current;
+      const dir = { ArrowUp: 'up', ArrowDown: 'down', ArrowLeft: 'left', ArrowRight: 'right' }[e.key];
+      if (TV && dir && onControl) { e.preventDefault(); moveFocus(dir, wrap.current); return; }
+      if (TV && (dir === 'up' || dir === 'down')) { e.preventDefault(); focusEl(wrap.current.querySelector('.ctrl-big.main')); return; }
+      if (TV && e.key === 'Enter' && !onControl) { e.preventDefault(); togglePlay(); return; }
+      if (e.key === ' ' || e.key === 'k' || e.key === 'MediaPlayPause') { e.preventDefault(); togglePlay(); }
+      else if (e.key === 'MediaPlay') video.current.play().catch(() => {});
+      else if (e.key === 'MediaPause') { wantPlay.current = false; video.current.pause(); }
+      else if (e.key === 'ArrowLeft' || e.key === 'MediaRewind') { e.preventDefault(); seek(abs() - 10); }
+      else if (e.key === 'ArrowRight' || e.key === 'MediaFastForward') { e.preventDefault(); seek(abs() + 10); }
+      else if (e.key === 'MediaTrackNext' && info?.next) playFile(info.next.fileId, 0);
       else if (e.key === 'f') toggleFullscreen();
       else if (e.key === 'm') { video.current.muted = !video.current.muted; setMuted(video.current.muted); }
       else if (e.key === 'Escape' && !document.fullscreenElement) { if (panel) setPanel(false); else closePlayer(); }
@@ -500,6 +511,36 @@ export function Player({ fileId, start = 0 }) {
       v.removeEventListener('webkitplaybacktargetavailabilitychanged', onAirplay);
     };
   }, [panel, info]);
+
+  // Projector remote: the page behind keeps no focus (OK would press it), and Back closes the
+  // Audio & Subtitles panel, then the player.
+  useEffect(() => { if (TV && !wrap.current.contains(document.activeElement)) document.activeElement?.blur?.(); }, []);
+  const panelOpen = useRef(false);
+  panelOpen.current = panel;
+  useEffect(() => onBack(() => {
+    if (panelOpen.current) { setPanel(false); return true; }
+    closePlayer();
+    return true;
+  }, 1), []);
+  const hadPanel = useRef(false);
+  useEffect(() => {
+    if (!TV) return;
+    const w = wrap.current, a = document.activeElement;
+    if (panel) setTimeout(() => focusEl(w.querySelector('.track-panel .track-opt.on') || w.querySelector('.track-panel button')), 30);
+    // Panel closed with the focus in it: back to the button that opens it.
+    else if (hadPanel.current && (!a || a === document.body || w.contains(a))) focusEl(w.querySelector('[title="Audio, Subtitles & Quality"]'));
+    hadPanel.current = panel;
+  }, [panel]);
+  useEffect(() => {
+    // Controls faded out: drop the focus, so the arrows skip through the video again.
+    if (TV && !controls && wrap.current?.contains(document.activeElement)) document.activeElement.blur();
+  }, [controls]);
+  useEffect(() => {
+    if (!TV) return;
+    const w = wrap.current;
+    const t = setTimeout(() => focusEl(w.querySelector('.next-up .btn-play') || w.querySelector('.player-error .btn-play')), 30);
+    return () => clearTimeout(t);
+  }, [countdown !== null, !!error]);
 
   // Lock screen / Control Center / keyboard media keys.
   useEffect(() => {
@@ -585,9 +626,9 @@ export function Player({ fileId, start = 0 }) {
             ${info?.next && html`<button class="ctrl-btn" onClick=${() => playFile(info.next.fileId, 0)} title="Next episode"><${Icon} name="next" size=${22} /><span class="wide-only-player">Next Episode</span></button>`}
             ${info && html`<button class="ctrl-btn" onClick=${() => setPanel(p => !p)} title="Audio, Subtitles & Quality"><${Icon} name="subtitles" size=${26} stroke=${1.8} /></button>`}
             <button class="ctrl-btn" onClick=${() => { video.current.muted = !video.current.muted; setMuted(video.current.muted); }} aria-label="Mute"><${Icon} name=${muted ? 'mute' : 'volume'} size=${24} stroke=${1.8} /></button>
-            ${airplay && html`<button class="ctrl-btn" onClick=${() => video.current.webkitShowPlaybackTargetPicker()} aria-label="AirPlay"><${Icon} name="airplay" size=${24} stroke=${1.8} /></button>`}
-            ${canPip && html`<button class="ctrl-btn" onClick=${pip} aria-label="Picture in Picture"><${Icon} name="pip" size=${24} stroke=${1.8} /></button>`}
-            ${canFullscreen && html`<button class="ctrl-btn" onClick=${toggleFullscreen} aria-label="Full screen"><${Icon} name=${fullscreen ? 'exitFullscreen' : 'fullscreen'} size=${24} /></button>`}
+            ${airplay && !TV && html`<button class="ctrl-btn" onClick=${() => video.current.webkitShowPlaybackTargetPicker()} aria-label="AirPlay"><${Icon} name="airplay" size=${24} stroke=${1.8} /></button>`}
+            ${canPip && !TV && html`<button class="ctrl-btn" onClick=${pip} aria-label="Picture in Picture"><${Icon} name="pip" size=${24} stroke=${1.8} /></button>`}
+            ${canFullscreen && !TV && html`<button class="ctrl-btn" onClick=${toggleFullscreen} aria-label="Full screen"><${Icon} name=${fullscreen ? 'exitFullscreen' : 'fullscreen'} size=${24} /></button>`}
           </div>
         </div>
       </div>
@@ -631,6 +672,7 @@ function QualityRow({ stream, quality, onQuality }) {
   const now = out ? (out.original ? 'original' : `${out.height}p`) : stream.target ? `${stream.target.height}p` : `${src.height}p`;
   const WHY = {
     network: 'made lighter to fit your Wi-Fi',
+    screen: 'sized for this screen',
     compatible: 'compatible version, because this device refused the file as it is',
     subtitles: 'converted to draw the picture subtitles in',
     format: 'converted, because this device can’t play the file’s format',

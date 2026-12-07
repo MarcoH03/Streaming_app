@@ -5,13 +5,14 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { settings, WEB_DIR, DATA_DIR } from './lib/config.js';
 import {
   db, user, scan, scanState, matchItems, setMatch, libraryList, showDetail, movieDetail, mediaInfo,
   saveProgress, setWatched, savePrefs, problemsView, libraryStats, filePath, isOnline,
 } from './lib/library.js';
 import { searchMeta } from './meta/index.js';
-import { planPlayback, pickTarget, fileBitrate, DEFAULT_CAPS } from './stream/plan.js';
+import { planPlayback, pickTarget, fileBitrate, DEFAULT_CAPS, LADDER } from './stream/plan.js';
 
 const SPEEDTEST_BYTES = 16 * 1024 * 1024;
 const NOISE = crypto.randomBytes(256 * 1024);
@@ -96,7 +97,14 @@ route('POST', '/api/play', async (_, body) => {
   const source = { height: f.probe.video?.height || 0, bitrate: fileBitrate(f.size, f.probe.duration) };
   const quality = ['auto', 'original'].includes(body.quality) ? body.quality : Number(body.quality) || 'auto';
   const network = Number(body.network) > 0 ? Number(body.network) : null;
-  const target = pickTarget({ sourceBitrate: source.bitrate, sourceHeight: source.height, quality, network });
+  let target = pickTarget({ sourceBitrate: source.bitrate, sourceHeight: source.height, quality, network });
+  // A device that can't show this many lines (the projector says so in caps.maxHeight) gets a smaller picture.
+  const maxHeight = Number(caps.maxHeight) || 0;
+  let screenCap = false;
+  if (maxHeight && source.height > maxHeight * 1.1 && !(target && target.height <= maxHeight)) {
+    target = LADDER.find(r => r.height <= maxHeight) || LADDER[LADDER.length - 1];
+    screenCap = true;
+  }
   let compat = !!body.compat;
   let plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
   // This device has refused repackaged streams before: build the standard version straight away.
@@ -107,7 +115,7 @@ route('POST', '/api/play', async (_, body) => {
   // What the device actually gets, for the player's Quality panel.
   const outHeight = plan.copyVideo ? source.height
     : Math.min(source.height || 1080, compat ? Math.min(target?.height || 720, 720) : target?.height || 1080);
-  const why = plan.copyVideo ? null : compat ? 'compatible' : target ? 'network' : burnIndex !== null ? 'subtitles' : 'format';
+  const why = plan.copyVideo ? null : compat ? 'compatible' : screenCap ? 'screen' : target ? 'network' : burnIndex !== null ? 'subtitles' : 'format';
   const sending = { original: plan.copyVideo, height: outHeight, why, audio: plan.copyAudio ? 'original' : 'aac' };
   const about = { source, target, network, compat, sending, audioIndex: plan.audio?.index ?? null };
   if (plan.mode === 'direct' && !body.forceHls) {
@@ -138,7 +146,7 @@ route('POST', '/api/report', async (_, body) => {
   const f = db.data.files[body.fileId];
   const srv = body.sessionId ? sessionReport(body.sessionId) : null;
   const v = body.video || {};
-  const device = /iPhone/.test(body.ua) ? 'iPhone' : /iPad/.test(body.ua) || (/Macintosh/.test(body.ua) && body.touch > 1) ? 'iPad' : /Chrome\//.test(body.ua) ? 'Chrome' : /Safari\//.test(body.ua) ? 'Safari' : 'browser';
+  const device = /HomeCinemaTV/.test(body.ua) ? 'the projector' : /iPhone/.test(body.ua) ? 'iPhone' : /iPad/.test(body.ua) || (/Macintosh/.test(body.ua) && body.touch > 1) ? 'iPad' : /Chrome\//.test(body.ua) ? 'Chrome' : /Safari\//.test(body.ua) ? 'Safari' : 'browser';
   const what = body.stoppedAt != null ? `stopped by itself at ${clock(body.stoppedAt)} on ${device}` : `didn't start on ${device} after ${body.waited} s`;
   console.log(`  ⚠ ${f ? path.basename(f.rel) : body.fileId} ${what} (${body.mode}${body.compat ? ', compatible version' : ''})`);
   console.log(`    video: ready ${v.readyState}, network ${v.networkState}, error ${v.error || 'none'}, buffered ${v.buffered || 'nothing'}, at ${v.currentTime}`);
@@ -350,6 +358,24 @@ function scheduleRescan() {
   if (mins > 0) rescanTimer = setInterval(() => scan(), mins * 60e3);
 }
 
+// Announce the server on the Wi-Fi (Bonjour) as _homecinema._tcp, so the projector finds it by name even
+// when the router gives the Mac a new address. macOS has dns-sd built in; Linux uses Avahi if installed.
+let announcer = null;
+function announce() {
+  if (process.env.HC_NO_BONJOUR) return;
+  const name = `Home Cinema (${os.hostname().replace(/\.local$/, '')})`;
+  const txt = `version=${VERSION}`;
+  const cmd = process.platform === 'darwin' ? ['dns-sd', ['-R', name, '_homecinema._tcp', 'local', String(PORT), txt]]
+    : process.platform === 'linux' ? ['avahi-publish-service', [name, '_homecinema._tcp', String(PORT), txt]]
+    : null;
+  if (!cmd) return;
+  const proc = spawn(cmd[0], cmd[1], { stdio: 'ignore' });
+  proc.on('spawn', () => { announcer = proc; console.log(`  Announced on the network as “${name}” (the projector finds it by this name).\n`); });
+  proc.on('error', () => { announcer = null; });  // not installed: the projector can still search the network
+  proc.on('exit', () => { if (announcer === proc) announcer = null; });
+}
+process.on('exit', () => announcer?.kill());
+
 server.listen(PORT, '0.0.0.0', () => {
   console.log(`\n  Home Cinema ${VERSION} is running.`);
   console.log(`  Data folder: ${DATA_DIR}`);
@@ -357,6 +383,7 @@ server.listen(PORT, '0.0.0.0', () => {
   console.log('  Open it on your devices at:');
   for (const a of lanAddresses()) console.log(`    ${a}`);
   console.log('');
+  announce();
   scheduleRescan();
   if (settings.data.libraries.length) scan();
 });
@@ -364,6 +391,7 @@ server.listen(PORT, '0.0.0.0', () => {
 for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     stopAllSessions();
+    announcer?.kill();
     try { db.saveNow(); user.saveNow(); } catch { /* ignore */ }
     process.exit(0);
   });

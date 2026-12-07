@@ -4,6 +4,7 @@ import { api } from '../api.js';
 import { useStore, refreshStatus, refreshLibrary, local } from '../store.js';
 import { Icon, Sheet, openSheet, toast, Spinner, langName } from '../ui.js';
 import { openFixMatch } from './common.js';
+import { TV, tvInfo, nativePlayerAvailable } from '../tv.js';
 
 const LANGS = ['en', 'es', 'es-419', 'ja', 'fr', 'de', 'it', 'pt', 'pt-BR', 'ko', 'zh', 'ru', 'ca'];
 const META_LANGS = ['en-US', 'es-ES', 'es-MX', 'ja-JP', 'fr-FR', 'de-DE', 'it-IT', 'pt-BR', 'pt-PT', 'ko-KR', 'ca-ES'];
@@ -26,6 +27,7 @@ export function SettingsView() {
     <div class="page-pad">
       <h1 class="page-title">Settings</h1>
       <div class="settings">
+        ${TV && html`<${ProjectorCard} />`}
         <${Libraries} status=${status} />
         <${ScanCard} status=${status} />
         <${MetadataCard} s=${s} save=${save} />
@@ -203,5 +205,26 @@ function HealthCard({ problems, reload }) {
         <p class="muted small">Episodes are recognised by names like <code>Show Name S01E03.mkv</code> or <code>1x03</code>, inside <code>Show Name/Season 1/</code>.</p>`}
       ${unreadable.length > 0 && html`<div class="list">${unreadable.map(u => html`<div class="list-row"><div class="grow"><div class="path" style="color:#ddd">${u.rel}</div><div class="muted small">Couldn’t read: ${u.error}</div></div></div>`)}</div>`}
       ${bitmapOnly > 0 && html`<p class="muted small">${bitmapOnly} video${bitmapOnly === 1 ? ' has' : 's have'} only picture-based subtitles (Blu-ray/DVD). They work, but the server has to redraw the video to show them.</p>`}
+    </section>`;
+}
+
+/** Only on the projector: which player opens videos. Saved on the projector only. */
+function ProjectorCard() {
+  const [player, setPlayer] = useState(local.get('tvPlayer', 'native'));
+  const choose = v => { local.set('tvPlayer', v); setPlayer(v); toast(v === 'native' ? 'Videos open in the projector’s player' : 'Videos open in the web player'); };
+  const d = tvInfo?.device;
+  return html`
+    <section class="card">
+      <h2>This Projector</h2>
+      ${nativePlayerAvailable() ? html`
+        <div class="field">Player
+          <div class="seg">
+            <button class=${player === 'native' ? 'on' : ''} onClick=${() => choose('native')}>Projector’s own</button>
+            <button class=${player === 'web' ? 'on' : ''} onClick=${() => choose('web')}>Web player</button>
+          </div>
+        </div>
+        <p class="muted small">The projector’s own player plays most files as they are (MKV, surround sound, Blu-ray subtitles), so the Mac has less to do. Choose the web player if a video doesn’t play right.</p>`
+        : html`<p class="muted small">Videos play in the web player.</p>`}
+      ${d && html`<p class="muted small">${[d.manufacturer, d.model].filter(Boolean).join(' ')}${d.android ? ` · Android ${d.android}` : ''}${tvInfo.version ? ` · launcher ${tvInfo.version}` : ''}</p>`}
     </section>`;
 }

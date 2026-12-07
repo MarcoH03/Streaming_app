@@ -46,3 +46,28 @@ test('Apple players get MPEG-TS for H.264, fMP4 for HEVC', () => {
   assert.equal(planPlayback(hevc, { caps: apple, compat: true }).ts, true); // converted to H.264
   assert.equal(planPlayback(h264, { caps: { hevc: false, ac3: false, eac3: false, appleHls: false } }).ts, false);
 });
+
+test('Safari and Chrome are unaffected by the projector-only capabilities', () => {
+  const p = { container: 'matroska,webm', video: { codec: 'h264', profile: 'High 10', pixFmt: 'yuv420p10le', height: 1080 }, audio: [{ index: 1, codec: 'dts', channels: 6 }] };
+  const plan = planPlayback(p, { caps: { hevc: true, ac3: true, eac3: true, appleHls: true } });
+  assert.equal(plan.copyVideo, false);
+  assert.equal(plan.copyAudio, false);
+});
+
+test('the projector gets 10-bit H.264, DTS and DVD MPEG-2 as they are when it can decode them', () => {
+  const caps = { hevc: true, hevcMain10: true, h264High10: true, mpeg2: true, dts: true, ac3: true, eac3: true, appleHls: false };
+  const tenBit = planPlayback({ container: 'matroska,webm', video: { codec: 'h264', profile: 'High 10', pixFmt: 'yuv420p10le' }, audio: [{ index: 1, codec: 'dts', channels: 6 }] }, { caps });
+  assert.equal(tenBit.mode, 'remux');
+  assert.equal(tenBit.copyAudio, true);
+  const dvd = planPlayback({ container: 'mpeg', video: { codec: 'mpeg2video', profile: 'Main', pixFmt: 'yuv420p' }, audio: [{ index: 1, codec: 'ac3', channels: 6 }] }, { caps });
+  assert.equal(dvd.copyVideo, true);
+  assert.equal(dvd.ts, true); // MPEG-2 travels in MPEG-TS pieces
+  const thd = planPlayback({ container: 'matroska,webm', video: { codec: 'h264', profile: 'High', pixFmt: 'yuv420p' }, audio: [{ index: 1, codec: 'truehd', channels: 8 }] }, { caps: { ...caps, truehd: true } });
+  assert.equal(thd.copyAudio, false); // TrueHD always becomes AAC
+});
+
+test('HEVC 10-bit is converted only when a device says it can’t do Main 10', () => {
+  const p = { container: 'matroska,webm', video: { codec: 'hevc', profile: 'Main 10', pixFmt: 'yuv420p10le' }, audio: [] };
+  assert.equal(planPlayback(p, { caps: { hevc: true } }).copyVideo, true);
+  assert.equal(planPlayback(p, { caps: { hevc: true, hevcMain10: false } }).copyVideo, false);
+});

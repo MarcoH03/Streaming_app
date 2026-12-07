@@ -35,13 +35,25 @@ export function pickTarget({ sourceBitrate, sourceHeight, quality = 'auto', netw
   return steps.find(r => r.bitrate <= budget) || steps[steps.length - 1];
 }
 
-/** What the device says it can decode, sent by the app. Apple devices support all of these. */
+/**
+ * What the device says it can decode, sent by the app. Apple devices support all of these.
+ * The projector launcher sends more (h264High10, hevcMain10, mpeg2, vp9, av1, dts, maxHeight…);
+ * anything not mentioned counts as "no", so Safari and Chrome behave exactly as before.
+ */
 export const DEFAULT_CAPS = { hevc: true, ac3: true, eac3: true };
+
+const tenBit = v => /(10|12)(le|be)/.test(v.pixFmt || '') || /high 10|main 10/i.test(v.profile || '');
 
 export function videoPlayable(v, caps) {
   if (!v) return true;
-  if (v.codec === 'h264') return !/high 10|high 4:2:2|high 4:4:4/i.test(v.profile) && !/(10|12)(le|be)|422|444/.test(v.pixFmt);
-  if (v.codec === 'hevc') return !!caps.hevc;
+  if (v.codec === 'h264') {
+    if (/high 4:2:2|high 4:4:4/i.test(v.profile) || /422|444/.test(v.pixFmt)) return false;
+    return tenBit(v) ? !!caps.h264High10 : true;
+  }
+  if (v.codec === 'hevc') return !!caps.hevc && (!tenBit(v) || caps.hevcMain10 !== false);
+  if (v.codec === 'mpeg2video') return !!caps.mpeg2;
+  if (v.codec === 'vp9') return !!caps.vp9;
+  if (v.codec === 'av1') return !!caps.av1;
   return false;
 }
 
@@ -50,7 +62,8 @@ export function audioCopyable(a, caps) {
   if (a.codec === 'aac') return true;
   if (a.codec === 'ac3') return !!caps.ac3;
   if (a.codec === 'eac3') return !!caps.eac3;
-  return false; // DTS, TrueHD, FLAC, Opus, MP3, PCM… → AAC
+  if (a.codec === 'dts') return !!caps.dts;
+  return false; // TrueHD (ffmpeg can't put it in stream pieces reliably), FLAC, Opus, MP3, PCM… → AAC
 }
 
 /**
@@ -78,6 +91,7 @@ export function planPlayback(probe, { audioIndex = null, burnIndex = null, caps 
     stereo: compat || (!!target && target.bitrate < 2_000_000),
     compat,
     // Apple's built-in player (Safari, iPhone, iPad) gets MPEG-TS pieces for H.264; HEVC must stay in fMP4.
-    ts: !!caps.appleHls && !(copyVideo && v?.codec !== 'h264'),
+    // DVD MPEG-2 copied as is also goes in MPEG-TS, its native home.
+    ts: (!!caps.appleHls && !(copyVideo && v?.codec !== 'h264')) || (copyVideo && v?.codec === 'mpeg2video'),
   };
 }
