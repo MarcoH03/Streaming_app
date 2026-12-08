@@ -180,7 +180,7 @@ let names;
 export function langName(code) {
   if (!code) return 'Unknown';
   try {
-    names ??= new Intl.DisplayNames([navigator.language, 'en'], { type: 'language' });
+    names = names || new Intl.DisplayNames([navigator.language, 'en'], { type: 'language' });
     const n = names.of(code);
     return n ? n[0].toUpperCase() + n.slice(1) : code;
   } catch { return code; }

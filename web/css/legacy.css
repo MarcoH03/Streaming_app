@@ -1,0 +1,50 @@
+/* Loaded only in older built-in browsers (some projectors and TVs, engines older than Chrome 85), after
+   app.css. They drop rules that use clamp()/min()/max() and don't space flex rows with `gap`, so this
+   gives plain equivalents. Newer browsers never load it. */
+
+:root { --gutter: 4vw; --safe-top: 0px; --safe-bottom: 0px; }
+@media (max-width: 400px) { :root { --gutter: 16px; } }
+@media (min-width: 1400px) { :root { --gutter: 56px; } }
+
+.page-title { font-size: 32px; }
+.billboard { height: 56.25vw; max-height: 82vh; }
+.billboard-content { bottom: 70px; }
+.billboard-logo { max-width: 420px; }
+.billboard-title { font-size: 48px; }
+.billboard-overview { font-size: 16px; }
+.rows { grid-gap: 30px; }
+.row-title { font-size: 19px; }
+.poster-card { width: 13.5vw; min-width: 112px; max-width: 210px; }
+.wide-card { width: 23vw; min-width: 230px; max-width: 340px; }
+.grid { grid-template-columns: repeat(auto-fill, minmax(130px, 1fr)); grid-gap: 12px; }
+.detail-hero { min-height: 70vh; }
+.ep { grid-template-columns: 36px 200px 1fr; }
+.sheet { width: 560px; max-width: 100%; max-height: 80vh; }
+.subs span { font-size: 30px; }
+.ctrl-top { padding: 14px 20px 0; }
+.ctrl-bottom { padding: 0 20px 14px; }
+.track-panel { right: 16px; }
+.next-card { right: 24px; }
+.next-up .wide-thumb { width: 420px; max-width: 80vw; }
+@media (max-width: 740px) {
+  .billboard { height: 72vh; max-height: none; }
+  .billboard-logo { max-width: 75vw; }
+  .billboard-title { font-size: 36px; }
+  .ep { grid-template-columns: 128px 1fr; }
+  .subs span { font-size: 20px; }
+}
+
+/* Spacing that `gap` gives flex rows in newer browsers */
+.topnav > * + * { margin-left: 28px; }
+.navlinks > * + * { margin-left: 20px; }
+.nav-icons > * + * { margin-left: 18px; }
+.btn svg, .ctrl-btn svg { margin-right: 8px; }
+.billboard-actions > * + *, .detail-actions > * + *, .toolbar > * + *, .sheet-foot > * + *, .next-card > * + * { margin-left: 10px; }
+.meta-line > * + * { margin-left: 12px; }
+.section-head > * + *, .ctrl-top > * + * { margin-left: 14px; }
+.ep-head > * + *, .extra > * + *, .list-row > * + *, .sheet-head > * + *, .result > * + * { margin-left: 12px; }
+.ep-tags > * + * { margin-left: 8px; }
+.folder-row > * + * { margin-left: 10px; }
+.ctrl-row > * + * { margin-left: 18px; }
+.ctrl-center > * + * { margin-left: 60px; }
+.seg > * + * { margin-left: 3px; }

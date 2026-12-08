@@ -112,7 +112,12 @@ No build step and no npm dependencies: Node 20+ and ffmpeg. The web app is plain
 cd server
 npm test                         # filename parser tests
 HC_DATA_DIR=/tmp/hc npm start    # run with a separate data folder
+npm run build:legacy             # after changing web/js: the copy for older built-in browsers
 ```
+
+The app runs as written in Chrome 80+ and Safari 13.1+. Older built-in browsers (some projectors and TVs)
+load `web/legacy/`, the same app translated to older JavaScript by esbuild (Chrome 63+), plus
+`web/css/legacy.css`. If the app doesn't start on a device, the page and the Terminal say why.
 
 ```
 server/index.js            HTTP server, API routes, static files

@@ -4,9 +4,12 @@
   "private": true,
   "description": "Scans your show and movie folders, matches them with TMDB/TVmaze and streams them to the Home Cinema web app.",
   "type": "module",
-  "engines": { "node": ">=20" },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "start": "node index.js",
-    "test": "node --test test/*.test.js"
+    "test": "node --test test/*.test.js",
+    "build:legacy": "node scripts/build-legacy.js"
   }
 }
