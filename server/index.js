@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
-import { spawn } from 'node:child_process';
+import { spawn, execFileSync } from 'node:child_process';
 import { settings, WEB_DIR, DATA_DIR } from './lib/config.js';
 import {
   db, user, scan, scanState, matchItems, setMatch, libraryList, showDetail, movieDetail, mediaInfo,
@@ -317,6 +317,15 @@ const server = http.createServer(async (req, res) => {
       if (!serveSessionFile(m[1], m[2], res)) { res.writeHead(404); res.end(); }
       return;
     }
+    if (p === '/api/shutdown' && req.method === 'POST') {
+      // A newer copy of the server starting on this Mac asks this one to make way. Only from this Mac itself.
+      const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(req.socket.remoteAddress);
+      if (!local) { sendJson(res, 403, { error: 'Only from the Mac running Home Cinema' }); return; }
+      sendJson(res, 200, { ok: true });
+      console.log('\n  Another Home Cinema window started on this Mac: this one is stopping.');
+      setTimeout(shutdown, 100);
+      return;
+    }
     if (p === '/api/speedtest') {
       // The app times this download to see how much video the connection can carry.
       res.writeHead(200, { 'Content-Type': 'application/octet-stream', 'Cache-Control': 'no-store', 'Content-Length': SPEEDTEST_BYTES });
@@ -388,7 +397,7 @@ function announce() {
 }
 process.on('exit', () => announcer?.kill());
 
-server.listen(PORT, '0.0.0.0', () => {
+function started() {
   console.log(`\n  Home Cinema ${VERSION} is running.`);
   console.log(`  Data folder: ${DATA_DIR}`);
   console.log(`  ffmpeg: ${FFMPEG}`);
@@ -398,13 +407,50 @@ server.listen(PORT, '0.0.0.0', () => {
   announce();
   scheduleRescan();
   if (settings.data.libraries.length) scan();
-});
-
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    stopAllSessions();
-    announcer?.kill();
-    try { db.saveNow(); user.saveNow(); } catch { /* ignore */ }
-    process.exit(0);
-  });
 }
+
+// The port is taken. Usually it's Home Cinema itself, still running from an earlier window (closing a
+// Terminal window doesn't always stop it): stop that one, cleanly, and take over. Anything else: explain.
+const portFree = async () => !(await fetch(`http://127.0.0.1:${PORT}/api/status`, { signal: AbortSignal.timeout(1500) }).then(() => true).catch(() => false));
+function pidOnPort() {
+  try {
+    const pid = Number(execFileSync('lsof', ['-ti', `tcp:${PORT}`, '-sTCP:LISTEN'], { encoding: 'utf8' }).trim().split('\n')[0]);
+    return pid && pid !== process.pid ? pid : null;
+  } catch { return null; }
+}
+let tookOver = false;
+server.on('error', async err => {
+  if (err.code !== 'EADDRINUSE' || tookOver) {
+    console.error(`\n  Home Cinema couldn’t start: ${err.code === 'EADDRINUSE' ? `port ${PORT} is still in use.` : err.message}\n`);
+    process.exit(1);
+  }
+  tookOver = true;
+  const other = await fetch(`http://127.0.0.1:${PORT}/api/status`, { signal: AbortSignal.timeout(2000) }).then(r => r.json()).catch(() => null);
+  if (!other?.version || !other.scan) {
+    console.error(`\n  Port ${PORT} is used by another program on this Mac, so Home Cinema can’t start.`);
+    console.error(`  Quit that program, or start Home Cinema on another port:  PORT=${PORT + 1} node index.js\n`);
+    process.exit(1);
+  }
+  console.log(`\n  Home Cinema ${other.version} was already running (from an earlier window). Stopping it to start this one…`);
+  // Newer copies stop when asked; older ones are stopped the way Ctrl+C would (they save first).
+  let asked = await fetch(`http://127.0.0.1:${PORT}/api/shutdown`, { method: 'POST', signal: AbortSignal.timeout(2000) }).then(r => r.ok).catch(() => false);
+  if (!asked) {
+    const pid = pidOnPort();
+    if (pid) { try { process.kill(pid, 'SIGTERM'); asked = true; } catch { /* not ours to stop */ } }
+  }
+  for (let i = 0; asked && i < 40 && !(await portFree()); i++) await new Promise(r => setTimeout(r, 250));
+  if (!asked || !(await portFree())) {
+    console.error(`  Couldn’t stop it. Close the other Home Cinema window (or run:  lsof -ti tcp:${PORT} | xargs kill ) and start again.\n`);
+    process.exit(1);
+  }
+  server.listen(PORT, '0.0.0.0', started);
+});
+server.listen(PORT, '0.0.0.0', started);
+
+function shutdown() {
+  stopAllSessions();
+  announcer?.kill();
+  try { db.saveNow(); user.saveNow(); } catch { /* ignore */ }
+  process.exit(0);
+}
+for (const sig of ['SIGINT', 'SIGTERM']) process.on(sig, shutdown);
