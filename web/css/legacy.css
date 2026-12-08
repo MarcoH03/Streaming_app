@@ -36,6 +36,7 @@
 
 /* Spacing that `gap` gives flex rows in newer browsers */
 .topnav > * + * { margin-left: 28px; }
+.topnav > .nav-icons { margin-left: auto; } /* the search & settings icons stay at the right edge */
 .navlinks > * + * { margin-left: 20px; }
 .nav-icons > * + * { margin-left: 18px; }
 .btn svg, .ctrl-btn svg { margin-right: 8px; }
