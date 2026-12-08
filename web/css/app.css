@@ -237,7 +237,7 @@ main { min-height: 100vh; min-height: 100dvh; padding-bottom: 48px; }
 @media (max-width: 600px) { .two { grid-template-columns: 1fr; } }
 .progress-bar { height: 6px; background: var(--bg3); border-radius: 3px; overflow: hidden; }
 .progress-bar > i { display: block; height: 100%; background: var(--accent); transition: width .3s; }
-.seg { display: inline-flex; background: #0d0d0d; border: 1px solid var(--line); border-radius: 8px; padding: 3px; gap: 3px; }
+.seg { justify-self: start; display: inline-flex; background: #0d0d0d; border: 1px solid var(--line); border-radius: 8px; padding: 3px; gap: 3px; }
 .seg button { padding: 6px 14px; border-radius: 6px; font-size: 14px; color: var(--text2); }
 .seg button.on { background: var(--bg3); color: #fff; font-weight: 600; }
 code { background: #0d0d0d; padding: 1px 5px; border-radius: 4px; font-size: 13px; }
