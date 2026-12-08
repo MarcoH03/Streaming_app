@@ -214,7 +214,7 @@ export function Player({ fileId, start = 0 }) {
       if (!s.waitedLonger) {
         s.waitedLonger = true;
         api.report({ ...report, next: 'loading slowly: waiting longer' });
-        watchdog.current = setTimeout(() => notStarted(s, at, waited + 15), 15_000);
+        watchdog.current = setTimeout(() => notStarted(s, at, waited + 15), 15000);
         return;
       }
     }
@@ -311,7 +311,7 @@ export function Player({ fileId, start = 0 }) {
         lastMove.current = { t: v?.currentTime ?? -1, at: now };
         return;
       }
-      if (now - lastMove.current.at > 12_000 && duration && abs() < duration - 5) restartStuck();
+      if (now - lastMove.current.at > 12000 && duration && abs() < duration - 5) restartStuck();
     }, 1000);
     return () => clearInterval(t);
   }, [duration]);
@@ -367,7 +367,7 @@ export function Player({ fileId, start = 0 }) {
       const took = Date.now() - st.since;
       st.since = null;
       if (took > 1500) {
-        st.list = [...st.list.filter(t => Date.now() - t < 90_000), Date.now()];
+        st.list = [...st.list.filter(t => Date.now() - t < 90000), Date.now()];
         if (st.list.length >= 2) stepDown(); // stopped twice in a minute and a half
       }
     }
@@ -429,7 +429,7 @@ export function Player({ fileId, start = 0 }) {
         const r = await api.ping(s.sessionId).catch(() => null);
         if (r?.alive && session.current === s) setReady({ from: s.offset + r.from, to: s.offset + r.to, done: r.done });
       }
-      if (playing && Date.now() - lastSaved.current > 10_000) saveProgress();
+      if (playing && Date.now() - lastSaved.current > 10000) saveProgress();
     }, 5000);
     return () => clearInterval(t);
   }, [playing, info]);

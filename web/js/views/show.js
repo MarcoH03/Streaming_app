@@ -23,7 +23,7 @@ export function ShowView({ id }) {
 
   const current = show.seasons.find(s => s.number === season) || show.seasons[0];
   const next = show.next;
-  const allFileIds = show.seasons.flatMap(s => s.episodes).map(e => e.fileId).filter(Boolean);
+  const allFileIds = [].concat(...show.seasons.map(s => s.episodes)).map(e => e.fileId).filter(Boolean);
 
   const markAll = async watched => { await api.watched(allFileIds, watched); toast(watched ? 'Marked all as watched' : 'Cleared watch history'); load(); refreshLibrary(); };
   const more = () => menu(show.title, [

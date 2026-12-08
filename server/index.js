@@ -157,6 +157,17 @@ route('POST', '/api/report', async (_, body) => {
   if (body.next) console.log(`    → ${body.next}`);
   return { ok: true };
 });
+// The web page couldn't start the app (index.html reports it): usually a built-in browser that's too old.
+route('POST', '/api/boot-problem', (_, body) => {
+  const ua = String(body.ua || '');
+  const device = /HomeCinemaTV/.test(ua) ? 'the projector' : /iPhone/.test(ua) ? 'an iPhone' : /iPad/.test(ua) ? 'an iPad' : /Android/.test(ua) ? 'an Android device' : 'a browser';
+  const engine = ua.match(/Chrom(?:e|ium)\/([\d.]+)/)?.[1];
+  console.log(`  ⚠ Home Cinema didn't open on ${device}${engine ? ` (built-in browser: Chrome ${engine})` : ''}, ${body.build === 'legacy' ? 'older-browser version' : 'normal version'}`);
+  for (const e of (body.errors || []).slice(0, 5)) console.log(`    error: ${String(e).slice(0, 300)}`);
+  if (!body.modules) console.log('    This browser is too old to run the app at all.');
+  console.log(`    → Update “Android System WebView” on that device (Settings → Apps, or Google Play). Full browser name: ${ua.slice(0, 200)}`);
+  return { ok: true };
+});
 route('DELETE', '/api/sessions/:id', ({ id }) => { stopSession(id); return { ok: true }; });
 
 route('POST', '/api/progress', (_, body) => {

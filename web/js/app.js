@@ -83,3 +83,4 @@ function App() {
 refreshStatus();
 refreshLibrary();
 render(html`<${App} />`, document.getElementById('app'));
+window.__hcStarted = true; // index.html stops waiting: the app is up

@@ -43,5 +43,5 @@ export async function refreshStatus() {
 /** Per-device preferences (subtitle look), kept in this browser only. */
 export const local = {
   get(key, fallback) { try { return JSON.parse(localStorage.getItem(`hc:${key}`)) ?? fallback; } catch { return fallback; } },
-  set(key, value) { localStorage.setItem(`hc:${key}`, JSON.stringify(value)); },
+  set(key, value) { try { localStorage.setItem(`hc:${key}`, JSON.stringify(value)); } catch { /* storage turned off (some built-in browsers) */ } },
 };
