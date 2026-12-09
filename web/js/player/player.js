@@ -126,7 +126,17 @@ export function Player({ fileId, start = 0 }) {
         v.addEventListener('loadedmetadata', onMeta);
       }
     }
-    v.play().catch(() => setPlaying(false));
+    v.play().catch(err => {
+      setPlaying(false);
+      // The device wouldn't start playing by itself (iPhones can insist on a tap). Show the controls so one
+      // tap continues, and note it in the Terminal. (AbortError just means the stream was swapped meanwhile.)
+      if (err?.name === 'AbortError') return;
+      setControls(true);
+      const s = session.current;
+      if (s) s.toldPaused = true; // one report is enough
+      clearTimeout(watchdog.current); // the stream is fine: it's waiting for the viewer, not loading
+      if (s) api.report({ fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, audioIndex: s.audioIndex, waited: 0, ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo(), next: `the device wouldn’t start playing by itself (${err?.name || 'refused'}): waiting for a tap on Play` });
+    });
   }
 
   /** (Re)start the stream at an absolute position with the given audio track / burned-in subtitle. */
@@ -197,7 +207,16 @@ export function Player({ fileId, start = 0 }) {
   async function notStarted(s, at, waited) {
     const v = video.current;
     if (started.current || session.current !== s || !v) return;
-    if (v.readyState >= 3 && v.paused && !v.error) return; // loaded fine, just waiting for a tap on Play
+    if (v.readyState >= 3 && v.paused && !v.error) {
+      // Loaded fine but sitting paused. If nobody paused it, the device is waiting for a tap: say so once.
+      if (wantPlay.current && !s.toldPaused) {
+        s.toldPaused = true;
+        setControls(true);
+        setLoading(false);
+        api.report({ fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, audioIndex: s.audioIndex, waited, ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo(), next: 'loaded, but the device left it paused: waiting for a tap on Play' });
+      }
+      return;
+    }
     const report = { fileId, sessionId: s.sessionId, mode: s.mode, compat: s.compat, audioIndex: s.audioIndex, waited, ua: navigator.userAgent, touch: navigator.maxTouchPoints || 0, video: describeVideo() };
     // Some of it already loaded: this device plays the stream fine, it's just arriving too slowly.
     // That calls for a lighter stream (or more patience), not a "more compatible" one.
@@ -282,13 +301,23 @@ export function Player({ fileId, start = 0 }) {
     }
     return 0;
   }
+  const pausedSince = useRef(0);
   function onPauseEvent() {
     setPlaying(false);
     saveProgress();
     const v = video.current;
     // A pause with nothing left to play, before the end, is the player running dry, not the viewer.
     const ranDry = v && session.current?.mode !== 'direct' && bufferedAhead(v) < 1.5 && duration && abs() < duration - 10;
-    if (!ranDry) wantPlay.current = false;
+    if (!ranDry) { wantPlay.current = false; pausedSince.current = Date.now(); }
+  }
+  function onPlayEvent() {
+    setPlaying(true);
+    wantPlay.current = true;
+    // Back after a long pause: the Mac stopped preparing the stream meanwhile, and Apple's player may have
+    // given up on it. Start a fresh one from the same spot rather than wait for it to stall.
+    const since = pausedSince.current;
+    pausedSince.current = 0;
+    if (since && Date.now() - since > 10 * 60000 && session.current && session.current.mode !== 'direct') recover('resumed after a long pause');
   }
   async function restartStuck() {
     const s = session.current, v = video.current;
@@ -307,7 +336,7 @@ export function Player({ fileId, start = 0 }) {
     const t = setInterval(() => {
       const v = video.current, s = session.current, now = Date.now();
       const moved = v && Math.abs(v.currentTime - lastMove.current.t) > 0.05;
-      if (!v || !s || s.mode === 'direct' || !started.current || !wantPlay.current || v.seeking || moved || swapping.current || recovering.current) {
+      if (!v || !s || s.mode === 'direct' || !started.current || !wantPlay.current || moved || swapping.current || recovering.current) {
         lastMove.current = { t: v?.currentTime ?? -1, at: now };
         return;
       }
@@ -426,7 +455,8 @@ export function Player({ fileId, start = 0 }) {
     const t = setInterval(async () => {
       const s = session.current;
       if (s?.sessionId) {
-        const r = await api.ping(s.sessionId).catch(() => null);
+        // Tell the Mac whether the video is playing: it only stops preparing far ahead while you're paused.
+        const r = await api.ping(s.sessionId, { playing: !!video.current && !video.current.paused }).catch(() => null);
         if (r?.alive && session.current === s) setReady({ from: s.offset + r.from, to: s.offset + r.to, done: r.done });
       }
       if (playing && Date.now() - lastSaved.current > 10000) saveProgress();
@@ -637,7 +667,7 @@ export function Player({ fileId, start = 0 }) {
     <div ref=${wrap} class=${'player' + (controls ? ' show-controls' : ' hide-cursor')} onPointerMove=${e => e.pointerType === 'mouse' && poke()}
       onPointerUp=${e => { if (!controls) { if (e.pointerType === 'mouse') togglePlay(); poke(); } }}>
       <video ref=${video} playsinline webkit-playsinline x-webkit-airplay="allow" preload="auto"
-        onPlay=${() => { setPlaying(true); wantPlay.current = true; }} onPause=${onPauseEvent}
+        onPlay=${onPlayEvent} onPause=${onPauseEvent}
         onWaiting=${onWaiting} onPlaying=${onPlayingNow} onCanPlay=${() => setLoading(false)}
         onTimeUpdate=${onTime} onEnded=${onEnded}
         onError=${onVideoError}></video>

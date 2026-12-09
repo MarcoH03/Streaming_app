@@ -126,7 +126,7 @@ route('POST', '/api/play', async (_, body) => {
   return { mode: plan.mode, url: s.url, offset: s.offset, sessionId: s.id, ...about };
 });
 
-route('POST', '/api/sessions/:id/ping', ({ id }) => touchSession(id));
+route('POST', '/api/sessions/:id/ping', ({ id }, body) => touchSession(id, body));
 // The app reports a video that didn't start, so the Terminal shows what the device saw.
 /** A one-line description of a file's picture and sound, read fresh with ffprobe, for the Terminal. */
 async function describeTracks(file, audioIndex) {

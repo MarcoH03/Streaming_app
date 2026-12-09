@@ -19,7 +19,7 @@ export const api = {
   movie: id => request('GET', `/api/movies/${id}`),
   media: fileId => request('GET', `/api/media/${fileId}`),
   play: body => request('POST', '/api/play', body),
-  ping: id => request('POST', `/api/sessions/${id}/ping`),
+  ping: (id, state) => request('POST', `/api/sessions/${id}/ping`, state),
   stop: id => request('DELETE', `/api/sessions/${id}`).catch(() => {}),
   report: body => request('POST', '/api/report', body).catch(() => {}),
   progress: body => request('POST', '/api/progress', body).catch(() => {}),
