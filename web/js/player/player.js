@@ -114,7 +114,9 @@ export function Player({ fileId, start = 0 }) {
     hls.current = null;
     if (url.includes('.m3u8') && !NATIVE_HLS) {
       const { default: Hls } = await import('../vendor/hls.light.min.mjs');
-      const h = new Hls({ startPosition: seekRel, maxBufferLength: 60, backBufferLength: 60 });
+      // On the projector (little memory) hold less video: 30 s ahead (at most 40 MB) and 10 s behind.
+      const buffer = TV ? { maxBufferLength: 30, maxBufferSize: 40e6, backBufferLength: 10 } : { maxBufferLength: 60, backBufferLength: 60 };
+      const h = new Hls({ startPosition: seekRel, ...buffer });
       h.on(Hls.Events.ERROR, (_, d) => { if (d.fatal) recover(d.details); });
       h.loadSource(url);
       h.attachMedia(v);
@@ -421,7 +423,8 @@ export function Player({ fileId, start = 0 }) {
     const position = abs();
     if (position < 1) return;
     lastSaved.current = Date.now();
-    api.progress({ fileId, position, duration: info.duration, sessionId: session.current.sessionId });
+    // performance.memory exists in Chrome-based browsers (the projector's): its memory use, for the Terminal.
+    api.progress({ fileId, position, duration: info.duration, sessionId: session.current.sessionId, memory: performance.memory?.usedJSHeapSize });
   }
 
   // ---------- start up & clean up ----------

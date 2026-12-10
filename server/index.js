@@ -16,7 +16,7 @@ import { planPlayback, pickTarget, fileBitrate, videoBitrate, DEFAULT_CAPS, LADD
 
 const SPEEDTEST_BYTES = 16 * 1024 * 1024;
 const NOISE = crypto.randomBytes(256 * 1024);
-import { startSession, stopSession, touchSession, serveSessionFile, stopAllSessions, sessionReport } from './stream/session.js';
+import { startSession, stopSession, touchSession, serveSessionFile, stopAllSessions, sessionReport, streamFetched } from './stream/session.js';
 import { subtitleVtt } from './stream/subtitles.js';
 import { FFMPEG, FFPROBE, run } from './lib/run.js';
 
@@ -82,7 +82,7 @@ route('GET', '/api/movies/:id', async ({ id }) => (await movieDetail(id)) || not
 route('GET', '/api/media/:id', async ({ id }) => (await mediaInfo(id)) || notFound());
 route('GET', '/api/problems', () => problemsView());
 
-route('POST', '/api/play', async (_, body) => {
+route('POST', '/api/play', async (_, body, url, req) => {
   const f = db.data.files[body.fileId] || notFound('File not found');
   if (!isOnline(f.libId)) throw new HttpError(409, 'The drive with this file isn’t connected.');
   if (!f.probe || f.probe.error) throw new HttpError(409, f.probe?.error || 'This file hasn’t been read yet. Try again after the scan.');
@@ -122,7 +122,7 @@ route('POST', '/api/play', async (_, body) => {
   if (plan.mode === 'direct' && !body.forceHls) {
     return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, ...about };
   }
-  const s = await startSession({ fileId: f.id, file: filePath(f), probe: f.probe, plan, start: Math.max(0, Number(body.start) || 0) });
+  const s = await startSession({ fileId: f.id, file: filePath(f), probe: f.probe, plan, start: Math.max(0, Number(body.start) || 0), client: clientOf(req) });
   return { mode: plan.mode, url: s.url, offset: s.offset, sessionId: s.id, ...about };
 });
 
@@ -170,10 +170,62 @@ route('POST', '/api/boot-problem', (_, body) => {
 });
 route('DELETE', '/api/sessions/:id', ({ id }) => { stopSession(id); return { ok: true }; });
 
-route('POST', '/api/progress', (_, body) => {
+route('POST', '/api/progress', (_, body, url, req) => {
   if (body.sessionId) touchSession(body.sessionId);
+  try { noteHolding(req, body); } catch { /* only a measurement */ }
   return { progress: saveProgress(body.fileId, body) };
 });
+
+// ---------- how much video each device holds ----------
+// Players keep some video downloaded ahead of what's on screen, in memory. A device with little memory
+// (a 2 GB projector) can struggle if that grows large, so the Terminal shows it: after 2 minutes of
+// playback, then every 10 minutes, and straight away if it's more than 10 minutes of video.
+const rawReads = new Map();   // `${client}|${fileId}` → recent connections reading the file itself: { start, at, lastData }
+const holding = new Map();    // `${client}|${fileId}` → { since, lastLog, peak, warned }
+const clientOf = req => String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+const deviceOf = ua => (/HomeCinemaTV|ExoPlayer|okhttp|Dalvik/i.test(ua) ? 'the projector' : /iPhone/.test(ua) ? 'an iPhone'
+  : /iPad|Macintosh.*Mobile/.test(ua) ? 'an iPad' : /Android/.test(ua) ? 'an Android device' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'a device');
+const span = sec => (sec >= 90 ? `${Math.round(sec / 60)} min` : `${Math.round(sec)} s`);
+const size = bytes => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
+
+function noteHolding(req, body) {
+  const f = db.data.files[body.fileId];
+  const position = Number(body.position), duration = Number(body.duration) || f?.probe?.duration;
+  if (!f || !(duration > 0) || !(position >= 0)) return;
+  const client = clientOf(req), key = `${client}|${f.id}`;
+  let aheadSec = null, aheadBytes = null;
+  // Playing the file itself (the projector's own player): the connection streaming the film, ignoring the
+  // small reads players make elsewhere in the file (an MKV's index sits at its end).
+  const conns = (rawReads.get(key) || []).filter(c => c.at - c.start > 4e6 && Date.now() - c.lastData < 120000);
+  const reading = conns.sort((a, b) => b.lastData - a.lastData)[0];
+  if (reading) {
+    aheadBytes = Math.max(0, reading.at - (position / duration) * f.size);
+    aheadSec = (aheadBytes / f.size) * duration;
+  } else {
+    const s = streamFetched({ sessionId: body.sessionId, fileId: f.id, client });
+    if (!s) return;
+    aheadSec = Math.max(0, s.fetchedTo - position);
+    aheadBytes = (aheadSec * (s.bitrate || (f.size * 8) / duration)) / 8;
+  }
+  const h = holding.get(key) || { since: Date.now(), lastLog: 0, peak: 0, warned: false };
+  holding.set(key, h);
+  h.peak = Math.max(h.peak, aheadSec);
+  const tooMuch = aheadSec > 600 && !h.warned;
+  const due = h.lastLog ? Date.now() - h.lastLog > 10 * 60000 : Date.now() - h.since > 2 * 60000;
+  if (!due && !tooMuch) return;
+  h.lastLog = Date.now();
+  if (tooMuch) h.warned = true;
+  const mem = Number(body.memory) > 0 ? `; the page itself uses ${size(Number(body.memory))}` : '';
+  // On the projector: the web player runs inside Home Cinema's page (its browser says HomeCinemaTV); anything
+  // else there is the projector's own player.
+  const ua = String(req.headers['user-agent'] || '');
+  // Surest signs first: only the web player reports its memory; only the projector's player reads the file itself.
+  const onProjector = deviceOf(ua) === 'the projector';
+  const player = !onProjector ? '' : Number(body.memory) > 0 ? ' (web player)' : reading ? ' (its own player)'
+    : /HomeCinemaTV/.test(ua) ? ' (web player)' : ' (its own player)';
+  console.log(`  ${tooMuch ? '⚠' : '▷'} ${path.basename(f.rel)} on ${deviceOf(ua)}${player} at ${clock(position)}: `
+    + `holding ${span(aheadSec)} ahead (≈ ${size(aheadBytes)})${mem}${tooMuch ? ' — a lot for a device with little memory' : ''}`);
+}
 route('POST', '/api/watched', (_, body) => { setWatched(body.fileIds || [], !!body.watched); return { ok: true }; });
 route('POST', '/api/prefs/:itemId', ({ itemId }, body) => {
   const p = {};
@@ -259,7 +311,7 @@ const MIME = {
 };
 
 /** Send a file, honouring Range requests (Safari needs them to play and seek videos). */
-function sendFile(req, res, file, { cache = 'no-cache' } = {}) {
+function sendFile(req, res, file, { cache = 'no-cache', onRead = null } = {}) {
   let stat;
   try { stat = fs.statSync(file); } catch { return false; }
   if (!stat.isFile()) return false;
@@ -271,12 +323,18 @@ function sendFile(req, res, file, { cache = 'no-cache' } = {}) {
     start = Math.max(0, start); end = Math.min(end, stat.size - 1);
     if (start > end) { res.writeHead(416, { 'Content-Range': `bytes */${stat.size}` }); res.end(); return true; }
     res.writeHead(206, { 'Content-Type': type, 'Content-Length': end - start + 1, 'Content-Range': `bytes ${start}-${end}/${stat.size}`, 'Accept-Ranges': 'bytes', 'Cache-Control': cache });
-    if (req.method === 'HEAD') res.end(); else fs.createReadStream(file, { start, end }).pipe(res);
+    if (req.method === 'HEAD') res.end(); else readFrom(file, start, end, res, onRead);
     return true;
   }
   res.writeHead(200, { 'Content-Type': type, 'Content-Length': stat.size, 'Accept-Ranges': 'bytes', 'Cache-Control': cache });
-  if (req.method === 'HEAD') res.end(); else fs.createReadStream(file).pipe(res);
+  if (req.method === 'HEAD') res.end(); else readFrom(file, 0, stat.size - 1, res, onRead);
   return true;
+}
+
+function readFrom(file, start, end, res, onRead) {
+  const rs = fs.createReadStream(file, { start, end });
+  if (onRead) { const conn = { start, at: start, lastData: 0 }; rs.on('data', c => { conn.at += c.length; conn.lastData = Date.now(); onRead(conn); }); }
+  rs.pipe(res);
 }
 
 async function serveSubtitle(req, res, fileId, subId) {
@@ -343,7 +401,12 @@ const server = http.createServer(async (req, res) => {
     }
     if ((m = p.match(/^\/api\/files\/(\w+)\/raw$/))) {
       const f = db.data.files[m[1]];
-      if (!f || !sendFile(req, res, filePath(f))) { res.writeHead(404); res.end(); }
+      const key = `${clientOf(req)}|${m[1]}`;
+      const onRead = conn => {
+        const list = rawReads.get(key) || [];
+        if (!list.includes(conn)) { list.push(conn); if (list.length > 6) list.shift(); rawReads.set(key, list); }
+      };
+      if (!f || !sendFile(req, res, filePath(f), { onRead })) { res.writeHead(404); res.end(); }
       return;
     }
     if ((m = p.match(/^\/api\/subs\/(\w+)\/([ex]\d+)\.vtt$/))) {
@@ -357,7 +420,7 @@ const server = http.createServer(async (req, res) => {
         if (!mm) continue;
         const params = Object.fromEntries(r.keys.map((k, i) => [k, decodeURIComponent(mm[i + 1])]));
         const body = ['POST', 'PUT'].includes(req.method) ? await readBody(req) : {};
-        sendJson(res, 200, await r.handler(params, body, url));
+        sendJson(res, 200, await r.handler(params, body, url, req));
         return;
       }
       throw new HttpError(404, 'Unknown API route');
