@@ -219,7 +219,10 @@ function noteHolding(req, body) {
   // On the projector: the web player runs inside Home Cinema's page (its browser says HomeCinemaTV); anything
   // else there is the projector's own player.
   const ua = String(req.headers['user-agent'] || '');
-  const player = /HomeCinemaTV/.test(ua) ? ' (web player)' : /ExoPlayer|okhttp|Dalvik/i.test(ua) ? ' (its own player)' : '';
+  // Surest signs first: only the web player reports its memory; only the projector's player reads the file itself.
+  const onProjector = deviceOf(ua) === 'the projector';
+  const player = !onProjector ? '' : Number(body.memory) > 0 ? ' (web player)' : reading ? ' (its own player)'
+    : /HomeCinemaTV/.test(ua) ? ' (web player)' : ' (its own player)';
   console.log(`  ${tooMuch ? '⚠' : '▷'} ${path.basename(f.rel)} on ${deviceOf(ua)}${player} at ${clock(position)}: `
     + `holding ${span(aheadSec)} ahead (≈ ${size(aheadBytes)})${mem}${tooMuch ? ' — a lot for a device with little memory' : ''}`);
 }
