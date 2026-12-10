@@ -6,6 +6,7 @@ import path from 'node:path';
 import { settings, DATA_DIR } from '../lib/config.js';
 import * as tmdb from './tmdb.js';
 import * as tvmaze from './tvmaze.js';
+import { seasonLayout } from '../lib/layout.js';
 
 const META_DIR = path.join(DATA_DIR, 'meta');
 const memory = new Map();
@@ -46,8 +47,28 @@ export function coverage(meta, owned) {
   if (!mine.length || !meta?.episodes?.length) return 1;
   const keys = new Set(meta.episodes.map(e => `${e.season}:${e.number}`));
   const regular = meta.episodes.filter(e => e.season > 0).length;
-  const fits = mine.filter(o => (o.season != null ? keys.has(`${o.season}:${o.episode}`) : o.absolute <= regular)).length;
+  // Folders split into seasons where the provider has one long season (anime) still fit.
+  const sorted = meta.episodes.slice().sort((a, b) => a.season - b.season || a.number - b.number);
+  const layout = seasonLayout(sorted, mine.filter(o => o.season != null).map(o => ({ season: o.season, episodes: [o.episode] })), meta.altSeasons);
+  const has = (s, n) => (layout && s > 0 ? !!layout.toMeta(s, n) : keys.has(`${s}:${n}`));
+  const fits = mine.filter(o => (o.season != null ? has(o.season, o.episode) : o.absolute <= regular)).length;
   return fits / mine.length;
+}
+
+/**
+ * TVmaze's seasons for a show matched on TMDB (TMDB numbers some anime as one long season; TVmaze splits
+ * them as broadcast). Found through the show's TheTVDB / IMDb id. Null if TVmaze doesn't know it.
+ */
+async function tvmazeSeasons(externals) {
+  if (!externals?.tvdb && !externals?.imdb) return null;
+  const id = await tvmaze.lookupShow({ tvdb: externals.tvdb, imdb: externals.imdb });
+  if (!id) return null;
+  const t = await tvmaze.getShow(id);
+  if (!t) return null;
+  return t.seasons.filter(s => s.number > 0).map(s => {
+    const eps = t.episodes.filter(e => e.season === s.number);
+    return { number: s.number, count: eps.length, firstAirDate: eps[0]?.airDate || s.airDate || null, name: s.name, poster: s.poster, overview: s.overview };
+  }).filter(s => s.count > 0);
 }
 
 /** Turn a folder hint like {tvdb-81189} into a match for the active provider. */
@@ -134,6 +155,7 @@ export async function getMeta(type, match, { force = false } = {}) {
     if (match.provider === 'tmdb') {
       if (!tmdbKey) return hit || null;
       data = type === 'movie' ? await tmdb.getMovie(tmdbKey, match.id, language) : await tmdb.getShow(tmdbKey, match.id, language);
+      if (data && type === 'show') data.altSeasons = await tvmazeSeasons(data.externals).catch(() => null);
     } else if (match.provider === 'tvmaze') {
       data = await tvmaze.getShow(match.id);
     }
