@@ -24,7 +24,8 @@ const TARGET_CONVERT = 3;
 // rather than stopped: a growing playlist that stops changing looks dead to Apple's player (after ~1.5
 // target durations), which then never looks at it again and freezes once it has played what it had.
 const AHEAD_FREE = Number(process.env.HC_AHEAD_FREE) || 300;    // full speed up to 5 min ahead…
-const AHEAD_MAX = Number(process.env.HC_AHEAD_MAX) || 1800;     // …then one piece at a time, up to 30 min (a long pause)
+const AHEAD_MAX = Number(process.env.HC_AHEAD_MAX) || 1800;     // …then one piece at a time; while the video is
+                                                                //    paused, no further than 30 min ahead
 const KEEP_BEHIND = 600;        // delete segments more than 10 min behind
 // A phone that shows something else for a while (an alarm, a call, the lock screen) stops checking in.
 // Its stream is paused after a minute without contact and only ended after 15, so it can carry on.
@@ -158,6 +159,9 @@ export async function startSession({ fileId, file, probe, plan, start = 0 }) {
     // lands on the one before it (often 10 s back). Asking a little after the keyframe lands on it.
     if (k !== null) { offset = k; seekTo = k + 0.2; }
   }
+  // Streams of this file nobody has fetched from for a while (the page was reloaded, the phone lost Wi-Fi):
+  // stop them, so they don't slow down the new one. A device actually watching checks in every 5 s.
+  for (const o of [...sessions.values()]) if (o.fileId === fileId && Date.now() - o.lastAccess > 20_000) stopSession(o.id);
   const id = crypto.randomBytes(8).toString('hex');
   const dir = path.join(HLS_DIR, id);
   fs.mkdirSync(dir, { recursive: true });
@@ -201,10 +205,11 @@ export function stopSession(id) {
 }
 
 /** Keeps a session alive and says which part (seconds from the session start) can be played right now. */
-export function touchSession(id) {
+export function touchSession(id, info = {}) {
   const s = sessions.get(id);
   if (!s) return { alive: false };
   s.lastAccess = Date.now();
+  if (typeof info.playing === 'boolean') s.viewerPlaying = info.playing;
   let durations = [];
   try {
     durations = [...fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8').matchAll(/#EXTINF:([\d.]+)/g)].map(m => Number(m[1]));
@@ -275,13 +280,15 @@ setInterval(() => {
     const watched = d.slice(0, s.lastSeg + 1).reduce((a, b) => a + b, 0);  // up to the last piece the player fetched
     const ahead = produced - watched;
     if (ahead < AHEAD_FREE) resume(s);
-    else if (ahead > AHEAD_MAX) pause(s);
-    // Far ahead: let one more piece through every piece-length, so the playlist keeps moving at about
-    // the speed of watching without filling the disk.
-    else if (s.paused && now - s.grewAt >= s.segment * 1000) { s.pausedAt = s.pieces; resume(s); }
+    // Paused for a long time: stop at the limit. (The player restarts the stream when you press play again.)
+    else if (s.viewerPlaying === false && ahead > AHEAD_MAX) pause(s);
+    // Far ahead: one more piece at a time, slightly slower than watching, so the playlist keeps changing
+    // (Apple's player gives up on one that stands still for more than 1.5 target durations) while the
+    // viewer catches up. Checked often, so a fast conversion can't slip through several pieces at once.
+    else if (s.paused && now - s.grewAt >= s.segment * 1100) { s.pausedAt = s.pieces; resume(s); }
     else if (!s.paused && s.pieces > (s.pausedAt ?? -1)) { s.pausedAt = s.pieces; pause(s); }
   }
-}, 500).unref();
+}, 200).unref();
 
 export function stopAllSessions() {
   for (const id of [...sessions.keys()]) stopSession(id);
