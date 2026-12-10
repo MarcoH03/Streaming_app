@@ -216,7 +216,11 @@ function noteHolding(req, body) {
   h.lastLog = Date.now();
   if (tooMuch) h.warned = true;
   const mem = Number(body.memory) > 0 ? `; the page itself uses ${size(Number(body.memory))}` : '';
-  console.log(`  ${tooMuch ? '⚠' : '▷'} ${path.basename(f.rel)} on ${deviceOf(String(req.headers['user-agent'] || ''))} at ${clock(position)}: `
+  // On the projector: the web player runs inside Home Cinema's page (its browser says HomeCinemaTV); anything
+  // else there is the projector's own player.
+  const ua = String(req.headers['user-agent'] || '');
+  const player = /HomeCinemaTV/.test(ua) ? ' (web player)' : /ExoPlayer|okhttp|Dalvik/i.test(ua) ? ' (its own player)' : '';
+  console.log(`  ${tooMuch ? '⚠' : '▷'} ${path.basename(f.rel)} on ${deviceOf(ua)}${player} at ${clock(position)}: `
     + `holding ${span(aheadSec)} ahead (≈ ${size(aheadBytes)})${mem}${tooMuch ? ' — a lot for a device with little memory' : ''}`);
 }
 route('POST', '/api/watched', (_, body) => { setWatched(body.fileIds || [], !!body.watched); return { ok: true }; });
