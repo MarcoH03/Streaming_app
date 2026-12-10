@@ -2,6 +2,7 @@
 // views the app shows (home rows, a show with every episode, a movie).
 import fs from 'node:fs/promises';
 import { existsSync, statSync } from 'node:fs';
+import { seasonLayout } from './layout.js';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { settings, DATA_DIR } from './config.js';
@@ -240,12 +241,17 @@ function assembleShow(item, files, meta) {
   const metaEps = (meta?.episodes || []).slice().sort((a, b) => a.season - b.season || a.number - b.number);
   // Absolute numbers ("Show - 27") count regular episodes in order, specials excluded.
   const regular = metaEps.filter(e => e.season > 0);
+  // The provider may number the show as one long season while your folders split it (anime): then the
+  // show is shown with the folders' / TVmaze's seasons, if your files fit that better.
+  const layout = meta ? seasonLayout(metaEps, files, meta.altSeasons) : null;
   const byKey = new Map();
   const extras = [];
   const sorted = files.slice().sort((a, b) => b.size - a.size); // biggest version of an episode wins
   for (const f of sorted) {
     let keys = [];
-    if (f.season !== null && f.episodes.length) keys = f.episodes.map(n => `${f.season}:${n}`);
+    if (f.season !== null && f.episodes.length) {
+      keys = layout && f.season > 0 ? f.episodes.map(n => layout.toMeta(f.season, n)).filter(Boolean) : f.episodes.map(n => `${f.season}:${n}`);
+    }
     else if (f.absolute !== null) {
       const e = regular[f.absolute - 1];
       keys = e ? [`${e.season}:${e.number}`] : meta ? [] : [`1:${f.absolute}`];
@@ -267,7 +273,7 @@ function assembleShow(item, files, meta) {
 
   let episodes;
   if (meta) {
-    episodes = metaEps.map(e => epView(e, byKey.get(`${e.season}:${e.number}`)));
+    episodes = metaEps.map(e => epView(layout ? { ...e, ...layout.toView(e) } : e, byKey.get(`${e.season}:${e.number}`)));
   } else {
     // No metadata: list what's on disk.
     episodes = [...byKey.entries()].map(([k, f]) => {
@@ -282,7 +288,7 @@ function assembleShow(item, files, meta) {
 
   const seasonNums = [...new Set(episodes.map(e => e.season))].sort((a, b) => (a || 1000) - (b || 1000));
   const seasons = seasonNums.map(n => {
-    const m = meta?.seasons?.find(s => s.number === n);
+    const m = (layout ? layout.seasons : meta?.seasons)?.find(s => s.number === n);
     const eps = episodes.filter(e => e.season === n);
     return {
       number: n,
