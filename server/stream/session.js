@@ -150,7 +150,7 @@ async function waitForSegments(s, timeout = 60_000) {
   throw new Error('The stream took too long to start');
 }
 
-export async function startSession({ fileId, file, probe, plan, start = 0 }) {
+export async function startSession({ fileId, file, probe, plan, start = 0, client = null }) {
   let offset = start;
   let seekTo = start;
   if (start > 0 && plan.copyVideo && probe.video) {
@@ -168,7 +168,7 @@ export async function startSession({ fileId, file, probe, plan, start = 0 }) {
   const segment = plan.copyVideo ? SEGMENT_COPY : SEGMENT_CONVERT;
   const args = await buildArgs({ file, probe, plan, start: seekTo, dir, segment });
   const proc = spawn(FFMPEG, args, { stdio: ['ignore', 'ignore', 'pipe'] });
-  const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, segment, startedAt: Date.now(), name: path.basename(file), mode: plan.target ? 'convert' : plan.mode,
+  const s = { id, fileId, dir, proc, offset, lastAccess: Date.now(), lastSeg: 0, segment, startedAt: Date.now(), name: path.basename(file), client, mode: plan.target ? 'convert' : plan.mode,
     target: plan.copyVideo ? TARGET_COPY : TARGET_CONVERT, served: { playlist: 0, init: 0, segments: 0, received: 0 }, paused: false, done: false, error: null, stderr: '' };
   proc.stderr.on('data', d => { s.stderr = (s.stderr + d).slice(-4000); });
   proc.on('error', err => { s.error = err.code === 'ENOENT' ? 'ffmpeg is not installed' : err.message; s.done = true; });
@@ -292,6 +292,16 @@ setInterval(() => {
 
 export function stopAllSessions() {
   for (const id of [...sessions.keys()]) stopSession(id);
+}
+
+/** How far into the film (seconds) a device has fetched its stream, and the stream's bitrate. */
+export function streamFetched({ sessionId, fileId, client }) {
+  const s = sessions.get(sessionId) || [...sessions.values()].filter(x => x.fileId === fileId && x.client === client).sort((a, b) => b.lastAccess - a.lastAccess)[0];
+  if (!s) return null;
+  let d;
+  try { d = durationsOf(fs.readFileSync(path.join(s.dir, 'index.m3u8'), 'utf8')); } catch { return null; }
+  const fetched = d.slice(0, s.lastSeg + 1).reduce((a, b) => a + b, 0);
+  return { fetchedTo: s.offset + fetched, bitrate: s.plan?.copyVideo ? null : (s.plan?.videoBitrate || 0) + 192000 };
 }
 
 /** What the device has downloaded so far, for the "not playing" report in the Terminal. */
