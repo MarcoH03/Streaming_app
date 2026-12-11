@@ -157,7 +157,7 @@ export function Player({ fileId, start = 0 }) {
       const capOk = cap && (quality === 'auto' || (typeof quality === 'number' && cap < quality) || (quality === 'original' && burn !== null));
       const wanted = capOk ? cap : quality;
       const network = wanted === 'auto' ? await measureNetwork() : null;
-      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network, compat });
+      const r = await api.play({ fileId, start: at, audioIndex: aIdx, burnSubtitle: burn, caps: CAPS, previous: prev, quality: wanted, network, compat, boost: local.get('soundBoost', false) });
       session.current = { ...r, audioIndex: aIdx, burn, compat: r.compat };
       const s = session.current;
       watchdog.current = setTimeout(() => earlyCheck(s, at), 7000);
@@ -492,6 +492,16 @@ export function Player({ fileId, start = 0 }) {
     } catch (err) { toast(err.message); }
   }
 
+  // "Louder dialogue": the Mac reworks the sound (dialogue up, loudness evened out). Remembered on this device.
+  const [boost, setBoost] = useState(() => local.get('soundBoost', false));
+  function toggleBoost() {
+    const on = !boost;
+    local.set('soundBoost', on);
+    setBoost(on);
+    toast(on ? 'Louder dialogue on' : 'Louder dialogue off', 2000);
+    if (session.current) load(abs(), session.current.audioIndex ?? null, session.current.burn ?? null);
+  }
+
   function chooseAudio(a) {
     setPanel(false);
     if (a.index === audioIndex) return;
@@ -710,7 +720,7 @@ export function Player({ fileId, start = 0 }) {
         <div class="next-card"><button class="btn btn-play" onClick=${() => playFile(info.next.fileId, 0)}><${Icon} name="next" size=${20} /> Next Episode</button></div>`}
 
       ${panel && info && html`<${TrackPanel} info=${info} audioIndex=${audioIndex} subId=${subId} onAudio=${chooseAudio} onSub=${chooseSub}
-        stream=${stream} quality=${quality} onQuality=${setQuality} />`}
+        stream=${stream} quality=${quality} onQuality=${setQuality} boost=${boost} onBoost=${toggleBoost} />`}
 
       ${countdown !== null && info?.next && html`
         <div class="next-up">
@@ -751,7 +761,7 @@ function QualityRow({ stream, quality, onQuality }) {
     format: 'converted, because this device can’t play the file’s format',
   };
   const status = !out ? '' : out.original
-    ? `Now: the file’s own picture (${src.height}p), untouched${out.audio === 'aac' ? '; sound converted for this device' : ''}`
+    ? `Now: the file’s own picture (${src.height}p), untouched${out.audio === 'aac' ? '; sound converted for this device' : out.audio === 'boosted' ? '; dialogue made louder' : ''}`
     : `Now: ${out.height}p, ${WHY[out.why] || 'converted'}${out.bitrate ? ` · ${mbps(out.bitrate)}` : ''}`;
   const options = [
     { q: 'auto', label: 'Auto', sub: quality === 'auto' ? `now ${now}` : 'fits your Wi-Fi' },
@@ -769,7 +779,7 @@ function QualityRow({ stream, quality, onQuality }) {
     </div>`;
 }
 
-function TrackPanel({ info, audioIndex, subId, onAudio, onSub, stream, quality, onQuality }) {
+function TrackPanel({ info, audioIndex, subId, onAudio, onSub, stream, quality, onQuality, boost, onBoost }) {
   return html`
     <div class="track-panel" onPointerUp=${e => e.stopPropagation()}>
       <div class="track-col">
@@ -778,6 +788,9 @@ function TrackPanel({ info, audioIndex, subId, onAudio, onSub, stream, quality, 
           ${info.audio.length === 0 && html`<div class="track-opt">None</div>`}
           ${info.audio.map(a => { const l = audioLabel(a); return html`
             <button class=${'track-opt' + (a.index === audioIndex ? ' on' : '')} onClick=${() => onAudio(a)}>${l.main}${l.sub && html`<small>${l.sub}</small>`}</button>`; })}
+          ${info.audio.length > 0 && html`
+            <button class=${'track-opt boost' + (boost ? ' on' : '')} onClick=${onBoost} aria-pressed=${boost}>
+              Louder dialogue<small>${boost ? 'On: dialogue up, loudness evened out' : 'For films that sound too quiet'}</small></button>`}
         </div>
       </div>
       <div class="track-col">

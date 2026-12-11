@@ -106,18 +106,19 @@ route('POST', '/api/play', async (_, body, url, req) => {
     screenCap = true;
   }
   let compat = !!body.compat;
-  let plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
+  const boost = !!body.boost;
+  let plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat, boost });
   // This device has refused repackaged streams before: build the standard version straight away.
   if (body.preferCompat && plan.mode === 'remux') {
     compat = true;
-    plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat });
+    plan = planPlayback(f.probe, { audioIndex: body.audioIndex ?? null, burnIndex, caps, target, compat, boost });
   }
   if (!plan.copyVideo) plan.videoBitrate = videoBitrate(f.probe, plan, f.size);
   // What the device actually gets, for the player's Quality panel.
   const outHeight = plan.copyVideo ? source.height
     : Math.min(source.height || 1080, compat ? Math.min(target?.height || 720, 720) : target?.height || 1080);
   const why = plan.copyVideo ? null : compat ? 'compatible' : screenCap ? 'screen' : target ? 'network' : burnIndex !== null ? 'subtitles' : 'format';
-  const sending = { original: plan.copyVideo, height: outHeight, why, audio: plan.copyAudio ? 'original' : 'aac', bitrate: plan.videoBitrate || null };
+  const sending = { original: plan.copyVideo, height: outHeight, why, audio: plan.copyAudio ? 'original' : plan.boost ? 'boosted' : 'aac', bitrate: plan.videoBitrate || null };
   const about = { source, target, network, compat, sending, audioIndex: plan.audio?.index ?? null };
   if (plan.mode === 'direct' && !body.forceHls) {
     return { mode: 'direct', url: `/api/files/${f.id}/raw`, offset: 0, sessionId: null, ...about };
