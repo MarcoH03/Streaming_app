@@ -360,3 +360,4 @@ code { background: #0d0d0d; padding: 1px 5px; border-radius: 4px; font-size: 13p
 .tv .detail-content { padding-top: calc(var(--nav-h) + 24px); gap: 10px; }
 .tv .detail-overview { -webkit-line-clamp: 3; }
 .tv .toasts { bottom: 24px; }
+.track-opt.boost { margin-top: 8px; border-top: 1px solid var(--line); border-radius: 0 0 4px 4px; padding-top: 10px; }

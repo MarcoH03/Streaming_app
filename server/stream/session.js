@@ -8,7 +8,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { CACHE_DIR } from '../lib/config.js';
 import { run, FFMPEG, FFPROBE, videoEncoder } from '../lib/run.js';
-import { videoBitrate } from './plan.js';
+import { videoBitrate, BOOST_FILTER } from './plan.js';
 
 const HLS_DIR = path.join(CACHE_DIR, 'hls');
 // Converted streams use short segments so a phone can start after a couple of seconds of video.
@@ -93,6 +93,7 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
   if (plan.audio) {
     args.push('-map', `0:${plan.audio.index}`);
     if (plan.copyAudio) args.push('-c:a', 'copy');
+    else if (plan.boost) args.push('-af', BOOST_FILTER, '-c:a', 'aac', '-b:a', '192k', '-ac', '2');
     else if (plan.stereo) args.push('-c:a', 'aac', '-b:a', '160k', '-ac', '2');
     else args.push('-c:a', 'aac', '-b:a', plan.audio.channels > 2 ? '384k' : '192k', '-ac', String(Math.min(plan.audio.channels || 2, 6)));
   }

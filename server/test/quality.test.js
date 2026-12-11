@@ -85,3 +85,13 @@ test('a converted picture is never heavier than the file it comes from', async (
   // A heavy Blu-ray remux keeps the normal 1080p rate.
   assert.equal(videoBitrate({ duration: 7200, size: 30e9, video: { height: 1080 } }, {}), 10e6);
 });
+
+test('louder dialogue reworks the sound, and only the sound', () => {
+  const p = { container: 'mov,mp4', video: { codec: 'h264', profile: 'High', pixFmt: 'yuv420p' }, audio: [{ index: 1, codec: 'aac', channels: 6 }] };
+  assert.equal(planPlayback(p, {}).mode, 'direct');
+  const b = planPlayback(p, { boost: true });
+  assert.equal(b.mode, 'remux');      // the file can't be sent as is any more…
+  assert.equal(b.copyVideo, true);    // …but the picture stays untouched
+  assert.equal(b.copyAudio, false);
+  assert.equal(b.boost, true);
+});
