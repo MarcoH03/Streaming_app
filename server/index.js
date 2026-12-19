@@ -430,7 +430,7 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(404); res.end('Not found');
   } catch (err) {
     const status = err.status || 500;
-    if (status === 500) console.error(err);
+    if (status === 500 && !err.logged) console.error(err);
     if (!res.headersSent) sendJson(res, status, { error: err.message });
     else res.end();
   }

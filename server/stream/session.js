@@ -7,7 +7,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { CACHE_DIR } from '../lib/config.js';
-import { run, FFMPEG, FFPROBE, videoEncoder } from '../lib/run.js';
+import { run, FFMPEG, FFPROBE, videoEncoder, usingHardware, hardwareFailed } from '../lib/run.js';
 import { videoBitrate, BOOST_FILTER } from './plan.js';
 
 const HLS_DIR = path.join(CACHE_DIR, 'hls');
@@ -81,11 +81,12 @@ async function buildArgs({ file, probe, plan, start, dir, segment }) {
         args.push('-map', `0:${v.index}`, '-vf', filters.join(','));
       }
       const br = plan.videoBitrate || videoBitrate(probe, plan);
-      const enc = plan.compat ? 'libx264' : await videoEncoder();
+      const enc = plan.compat || plan.software ? 'libx264' : await videoEncoder();
+      plan.encoder = enc;
       if (plan.compat) {
         // Plain x264 output: the most widely decodable H.264 there is.
         args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '22', '-maxrate', String(br), '-bufsize', String(br * 2), '-profile:v', 'high', '-level:v', '4.0', '-pix_fmt', 'yuv420p');
-      } else if (enc === 'h264_videotoolbox') args.push('-c:v', 'h264_videotoolbox', '-b:v', String(br), '-maxrate', String(br * 1.5), '-profile:v', 'high');
+      } else if (usingHardware(enc)) args.push('-c:v', enc, '-b:v', String(br), '-maxrate', String(br * 1.5), '-profile:v', 'high');
       else args.push('-c:v', 'libx264', '-preset', 'veryfast', '-crf', '21', '-maxrate', String(br), '-bufsize', String(br * 2), '-profile:v', 'high');
       args.push('-force_key_frames', `expr:gte(t,n_forced*${segment})`);
     }
@@ -151,7 +152,38 @@ async function waitForSegments(s, timeout = 60_000) {
   throw new Error('The stream took too long to start');
 }
 
-export async function startSession({ fileId, file, probe, plan, start = 0, client = null }) {
+/**
+ * Start a stream. If ffmpeg fails before producing anything, try again more simply: the software video
+ * encoder instead of the Mac's hardware one, then without "Louder dialogue". Each retry is noted in the
+ * Terminal; if all fail, one short explanation (not a crash dump).
+ */
+export async function startSession(opts) {
+  const name = path.basename(opts.file);
+  let plan = opts.plan;
+  for (;;) {
+    try {
+      return await launch({ ...opts, plan });
+    } catch (err) {
+      const why = String(err.message || err).replace(/^ffmpeg failed: /, '').replace(/\s*\[out#[\s\S]*$/, '') || 'unknown error';
+      if (!plan.copyVideo && usingHardware(plan.encoder || 'libx264') && !plan.software) {
+        hardwareFailed();
+        console.log(`  ⚠ ${name}: the Mac's video encoder (${plan.encoder}) failed (${why.slice(0, 160)}). Converting in software instead.`);
+        plan = { ...plan, software: true };
+      } else if (plan.boost) {
+        console.log(`  ⚠ ${name}: couldn't make the dialogue louder (${why.slice(0, 160)}). Playing the sound as usual.`);
+        plan = { ...plan, boost: false };
+      } else {
+        const doing = [plan.copyVideo ? 'picture copied' : `picture converted (${plan.encoder || 'libx264'})`, plan.copyAudio ? 'sound copied' : 'sound converted'];
+        console.log(`  ⚠ ${name} couldn't be streamed (${doing.join(', ')}): ${why}`);
+        const e = new Error(`This video couldn’t be prepared for streaming: ${why}`);
+        e.logged = true;
+        throw e;
+      }
+    }
+  }
+}
+
+async function launch({ fileId, file, probe, plan, start = 0, client = null }) {
   let offset = start;
   let seekTo = start;
   if (start > 0 && plan.copyVideo && probe.video) {
