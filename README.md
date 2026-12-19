@@ -59,6 +59,16 @@ Same Wi-Fi → Safari → open the address shown in **Settings → Open on Your 
 
 On the Mac itself just bookmark `http://localhost:8484` in Safari (*Add to Dock* needs macOS 14 Sonoma).
 
+## Finding things
+
+- A title's page shows its **director** (a show's **creators**) and **cast**, with photos; tap a name to see
+  everything of theirs in your library.
+- **Shows** and **Movies** filter by **genre** and **director / creator** (and remember it in the address,
+  so Back keeps the filter).
+- **Search** looks through titles, people and genres and forgives typos: “intersteler”, “cristofer nolan”,
+  “brian cranston” and “sci fi” all find what you meant.
+- **Home** adds rows such as Top Rated, Movies You Haven't Seen, Directed by…, From the 1990s and more genres.
+
 ## On the projector
 
 Open Home Cinema from the projector's launcher. The app notices it's on the projector and becomes

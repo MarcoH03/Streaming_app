@@ -54,6 +54,23 @@ export function Poster({ item, label }) {
     </a>`;
 }
 
+// ---------- People ----------
+export const personHref = name => `#/person/${encodeURIComponent(name)}`;
+
+/** A round photo with a name under it (and their role in this title). */
+export function PersonCard({ person }) {
+  const [broken, setBroken] = useState(false);
+  const initials = person.name.split(' ').map(w => w[0]).slice(0, 2).join('');
+  return html`
+    <a class="person-card" href=${personHref(person.name)} title=${person.name}>
+      <span class="person-photo">${person.photo && !broken
+        ? html`<img src=${person.photo} alt="" loading="lazy" onError=${() => setBroken(true)} />`
+        : html`<span>${initials}</span>`}</span>
+      <b>${person.name}</b>
+      ${person.character && html`<small>${person.character}</small>`}
+    </a>`;
+}
+
 /** A horizontal row of cards. On a Mac, arrows (shown on hover) scroll it; each hides when there's nothing more that way. */
 export function Row({ title, children }) {
   const ref = useRef();

@@ -49,3 +49,5 @@
 .ctrl-row > * + * { margin-left: 18px; }
 .ctrl-center > * + * { margin-left: 60px; }
 .seg > * + * { margin-left: 3px; }
+.people-results > * { margin: 0 14px 14px 0; }
+.person-head > * + * { margin-left: 22px; }

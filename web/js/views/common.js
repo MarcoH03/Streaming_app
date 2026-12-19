@@ -2,7 +2,7 @@
 import { html, useState, useEffect } from '../vendor/preact-htm.js';
 import { api } from '../api.js';
 import { playFile } from '../nav.js';
-import { Sheet, openSheet, toast, Spinner, Icon } from '../ui.js';
+import { Sheet, openSheet, toast, Spinner, Icon, Row, PersonCard, personHref } from '../ui.js';
 import { refreshLibrary } from '../store.js';
 
 /** Start (or resume) a show or movie from a list card or billboard. */
@@ -80,4 +80,27 @@ function FixMatch({ item, close, onDone }) {
       <button class="btn btn-line" onClick=${() => choose(null)}>Don’t match this ${type}</button>
       <p class="muted small">Tip: put the id in the folder name to always get the right match, e.g. <code>Dark {tmdb-70523}</code> or <code>Breaking Bad [tvdbid-81189]</code>.</p>
     <//>`;
+}
+
+/**
+ * Under a title's description: "Director: …" (a show's "Created by: …") and the first few of the cast,
+ * each a link to that person. The full cast is further down the page.
+ */
+export function CreditLines({ item }) {
+  const c = item.credits;
+  if (!c) return null;
+  const links = list => list.map((p, i) => html`${i ? ', ' : ''}<a href=${personHref(p.name)}>${p.name}</a>`);
+  const lead = c.cast.slice(0, 4);
+  return html`
+    <div class="credit-lines">
+      ${c.directors.length > 0 && html`<div><span>${item.type === 'show' ? 'Created by' : c.directors.length > 1 ? 'Directors' : 'Director'}:</span> ${links(c.directors)}</div>`}
+      ${lead.length > 0 && html`<div><span>Cast:</span> ${links(lead)}${c.cast.length > lead.length ? html`, <a href="#cast" onClick=${e => { e.preventDefault(); document.getElementById('cast')?.scrollIntoView({ behavior: 'smooth' }); }}>more</a>` : ''}</div>`}
+      ${c.writers?.length > 0 && html`<div><span>Writers:</span> ${links(c.writers)}</div>`}
+    </div>`;
+}
+
+/** The full cast as a row of photos. */
+export function CastRow({ credits }) {
+  if (!credits?.cast?.length) return null;
+  return html`<div id="cast" class="cast-row"><${Row} title="Cast">${credits.cast.map(p => html`<${PersonCard} key=${p.name} person=${p} />`)}<//></div>`;
 }

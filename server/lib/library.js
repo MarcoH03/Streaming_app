@@ -315,6 +315,10 @@ function itemSummary(item, files) {
     title: meta?.title || item.title, year: meta?.year || item.year,
     poster: meta?.poster || null, backdrop: meta?.backdrop || null, logo: meta?.logo || null,
     overview: meta?.overview || '', genres: meta?.genres || [], rating: meta?.rating ?? null,
+    // Names for filtering and search (directors, or a show's creators; the main cast).
+    originalTitle: meta?.originalTitle || '',
+    directors: (meta?.credits?.directors || []).map(p => p.name),
+    cast: (meta?.credits?.cast || []).slice(0, 10).map(p => p.name),
     addedAt: item.lastAddedAt || item.addedAt, matched: !!meta,
     offline: !isOnline(item.libId),
   };
@@ -385,6 +389,7 @@ export async function showDetail(itemId) {
   return {
     ...itemSummary(item, files),
     status: meta?.status || null, network: meta?.network || '', externals: meta?.externals || {},
+    credits: meta?.credits || null,
     match: item.match, matchError: item.matchError, folder: item.folder,
     seasons, extras, next: nextToPlay(seasons),
     prefs: user.data.prefs[itemId] || null,
@@ -405,6 +410,27 @@ function nextToPlay(seasons) {
   return { fileId: target.fileId, season: target.season, number: target.number, title: target.title, position: target.progress?.watched ? 0 : target.progress?.position || 0 };
 }
 
+/** Someone's work in your library: what they directed (or created), what they act in, and a photo. */
+export function personView(name) {
+  const byItem = filesByItem();
+  const directed = [], acted = [];
+  let photo = null;
+  for (const item of Object.values(db.data.items)) {
+    const files = byItem.get(item.id);
+    const credits = item.match && files?.length ? peekMeta(item.type, item.match)?.credits : null;
+    if (!credits) continue;
+    const d = credits.directors.find(p => p.name === name);
+    const a = credits.cast.find(p => p.name === name);
+    if (!d && !a) continue;
+    photo = photo || d?.photo || a?.photo || null;
+    const summary = itemSummary(item, files);
+    if (d) directed.push(summary);
+    if (a) acted.push({ ...summary, character: a.character || '' });
+  }
+  const byYear = (a, b) => (b.year || 0) - (a.year || 0);
+  return { name, photo, directed: directed.sort(byYear), acted: acted.sort(byYear) };
+}
+
 export async function movieDetail(itemId) {
   const item = db.data.items[itemId];
   if (!item || item.type !== 'movie') return null;
@@ -414,6 +440,7 @@ export async function movieDetail(itemId) {
   return {
     ...itemSummary(item, files),
     tagline: meta?.tagline || '', certification: meta?.certification || '', collection: meta?.collection || null,
+    credits: meta?.credits || null,
     externals: meta?.externals || {}, match: item.match, matchError: item.matchError, folder: item.folder,
     tracks: file ? trackSummary(file) : null,
     versions: files.length > 1 ? files.map(f => ({ fileId: f.id, name: baseName(f.rel), height: f.probe?.video?.height })) : [],

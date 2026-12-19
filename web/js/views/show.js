@@ -5,7 +5,7 @@ import { api } from '../api.js';
 import { playFile, onPlayer } from '../nav.js';
 import { Icon, Spinner, toast, menu, epCode, fmtDate, fmtTime } from '../ui.js';
 import { refreshLibrary } from '../store.js';
-import { HeroBackground, TitleArt, openFixMatch } from './common.js';
+import { HeroBackground, TitleArt, openFixMatch, CreditLines, CastRow } from './common.js';
 
 export function ShowView({ id }) {
   const [show, setShow] = useState(null);
@@ -47,7 +47,8 @@ export function ShowView({ id }) {
           ${show.aired > 0 && html`<span class="badge">${show.available} of ${show.aired} episodes</span>`}
         </div>
         ${show.overview && html`<p class="detail-overview" onClick=${e => e.currentTarget.classList.toggle('open')}>${show.overview}</p>`}
-        ${show.genres.length > 0 && html`<div class="genres">${show.genres.join(' · ')}</div>`}
+        ${show.genres.length > 0 && html`<div class="genres">${show.genres.map((g, i) => html`${i ? ' · ' : ''}<a href=${`#/shows?genre=${encodeURIComponent(g)}`}>${g}</a>`)}</div>`}
+        <${CreditLines} item=${show} />
         <div class="detail-actions">
           ${next
             ? html`<button class="btn btn-play" onClick=${() => playFile(next.fileId, next.position)}>
@@ -82,7 +83,8 @@ export function ShowView({ id }) {
               <${Icon} name="play" size=${18} /><b>${x.label}</b><span class="muted small">${x.name}</span>
             </button>`)}
         </div>`}
-    </div>`;
+    </div>
+    <${CastRow} credits=${show.credits} />`;
 }
 
 function EpisodeRow({ e, isNext, onChanged }) {

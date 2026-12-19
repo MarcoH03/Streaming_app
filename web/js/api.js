@@ -18,6 +18,7 @@ export const api = {
   show: id => request('GET', `/api/shows/${id}`),
   movie: id => request('GET', `/api/movies/${id}`),
   media: fileId => request('GET', `/api/media/${fileId}`),
+  person: name => request('GET', `/api/people/${encodeURIComponent(name)}`),
   play: body => request('POST', '/api/play', body),
   ping: (id, state) => request('POST', `/api/sessions/${id}/ping`, state),
   stop: id => request('DELETE', `/api/sessions/${id}`).catch(() => {}),
