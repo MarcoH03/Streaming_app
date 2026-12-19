@@ -31,7 +31,15 @@ export function run(cmd, args, { timeout = 120_000 } = {}) {
 
 let encodersPromise;
 /** The H.264 encoder to use when a video has to be converted: the Mac's hardware encoder when present. */
+// Hardware encoders can fail on some videos (VideoToolbox: "Generic error in an external library"). Each
+// failure makes the stream retry in software; after two, software is used for the rest of the run.
+let hardwareFailures = 0;
+export const hardwareFailed = () => { hardwareFailures++; };
+export const usingHardware = enc => enc !== 'libx264';
+
 export function videoEncoder() {
+  if (hardwareFailures >= 2) return Promise.resolve('libx264');
+  if (process.env.HC_VIDEO_ENCODER) return Promise.resolve(process.env.HC_VIDEO_ENCODER); // e.g. libx264 to never use the hardware
   encodersPromise ??= run(FFMPEG, ['-hide_banner', '-encoders'], { timeout: 15_000 })
     .then(b => {
       const list = b.toString();
