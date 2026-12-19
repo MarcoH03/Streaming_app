@@ -8,12 +8,15 @@ import { SearchView } from './views/search.js';
 import { ShowView } from './views/show.js';
 import { MovieView } from './views/movie.js';
 import { SettingsView } from './views/settings.js';
+import { PersonView } from './views/person.js';
 import { Player } from './player/player.js';
 import { onPlayer } from './nav.js';
 
 function parseRoute() {
-  const [, name = '', id = ''] = (location.hash.replace(/^#/, '') || '/').split('/');
-  return { name: name || 'home', id: decodeURIComponent(id) };
+  // #/movies?genre=Drama&director=… : the part after "?" carries filters.
+  const [route, query = ''] = (location.hash.replace(/^#/, '') || '/').split('?');
+  const [, name = '', id = ''] = route.split('/');
+  return { name: name || 'home', id: decodeURIComponent(id), params: Object.fromEntries(new URLSearchParams(query)) };
 }
 
 function App() {
@@ -51,9 +54,10 @@ function App() {
 
   let view;
   switch (route.name) {
-    case 'shows': view = html`<${BrowseView} type="show" />`; break;
-    case 'movies': view = html`<${BrowseView} type="movie" />`; break;
-    case 'search': view = html`<${SearchView} />`; break;
+    case 'shows': view = html`<${BrowseView} key=${location.hash} type="show" params=${route.params} />`; break;
+    case 'movies': view = html`<${BrowseView} key=${location.hash} type="movie" params=${route.params} />`; break;
+    case 'search': view = html`<${SearchView} params=${route.params} />`; break;
+    case 'person': view = html`<${PersonView} key=${route.id} name=${route.id} />`; break;
     case 'show': view = html`<${ShowView} key=${route.id} id=${route.id} />`; break;
     case 'movie': view = html`<${MovieView} key=${route.id} id=${route.id} />`; break;
     case 'settings': view = html`<${SettingsView} />`; break;

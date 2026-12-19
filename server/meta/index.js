@@ -138,6 +138,9 @@ function cacheFile(type, match) {
   return path.join(META_DIR, `${match.provider}-${type}-${match.id}${lang}.json`);
 }
 
+// Bumped when the metadata gains something new (2: cast & crew), so older saved copies are fetched again.
+const META_VERSION = 2;
+
 /** Metadata for a match, from memory, disk or the network. Shows still airing refresh daily, others weekly. */
 export async function getMeta(type, match, { force = false } = {}) {
   if (!match) return null;
@@ -147,7 +150,7 @@ export async function getMeta(type, match, { force = false } = {}) {
     try { hit = JSON.parse(fs.readFileSync(file, 'utf8')); memory.set(file, hit); } catch { /* not cached yet */ }
   }
   const maxAge = (hit?.status === 'Returning Series' || hit?.status === 'Running' ? 1 : 7) * 86400e3;
-  if (hit && !force && Date.now() - hit.fetchedAt < maxAge) return hit;
+  if (hit && !force && Date.now() - hit.fetchedAt < maxAge && hit.v === META_VERSION) return hit;
 
   try {
     const { tmdbKey, language } = settings.data;
@@ -161,6 +164,7 @@ export async function getMeta(type, match, { force = false } = {}) {
     }
     if (!data) return hit || null;
     data.fetchedAt = Date.now();
+    data.v = META_VERSION;
     fs.mkdirSync(META_DIR, { recursive: true });
     fs.writeFileSync(file, JSON.stringify(data));
     memory.set(file, data);

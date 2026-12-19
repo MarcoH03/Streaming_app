@@ -9,7 +9,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { settings, WEB_DIR, DATA_DIR } from './lib/config.js';
 import {
   db, user, scan, scanState, matchItems, setMatch, libraryList, showDetail, movieDetail, mediaInfo,
-  saveProgress, setWatched, savePrefs, problemsView, libraryStats, filePath, isOnline,
+  saveProgress, setWatched, savePrefs, problemsView, libraryStats, filePath, isOnline, personView,
 } from './lib/library.js';
 import { searchMeta } from './meta/index.js';
 import { planPlayback, pickTarget, fileBitrate, videoBitrate, DEFAULT_CAPS, LADDER } from './stream/plan.js';
@@ -79,6 +79,7 @@ route('GET', '/api/status', () => ({
 route('GET', '/api/library', () => libraryList());
 route('GET', '/api/shows/:id', async ({ id }) => (await showDetail(id)) || notFound());
 route('GET', '/api/movies/:id', async ({ id }) => (await movieDetail(id)) || notFound());
+route('GET', '/api/people/:name', ({ name }) => personView(name));
 route('GET', '/api/media/:id', async ({ id }) => (await mediaInfo(id)) || notFound());
 route('GET', '/api/problems', () => problemsView());
 

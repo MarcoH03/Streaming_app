@@ -43,7 +43,14 @@ export function HomeView() {
 
   const genreCounts = {};
   for (const i of items) for (const g of i.genres) genreCounts[g] = (genreCounts[g] || 0) + 1;
-  const genres = Object.entries(genreCounts).filter(([, n]) => n >= 3).sort((a, b) => b[1] - a[1]).slice(0, 6).map(([g]) => g);
+  const genres = Object.entries(genreCounts).filter(([, n]) => n >= 2).sort((a, b) => b[1] - a[1]).slice(0, 10).map(([g]) => g);
+  const extras = moreRows(items, movies);
+  // Genre rows with the other kinds of rows mixed in between, so Home isn't a wall of genres.
+  const lower = [];
+  for (let i = 0; i < Math.max(genres.length, extras.length); i++) {
+    if (genres[i]) lower.push({ title: genres[i], list: items.filter(x => x.genres.includes(genres[i])) });
+    if (extras[i]) lower.push(extras[i]);
+  }
 
   return html`
     ${hero ? html`<${Billboard} item=${hero} />` : null}
@@ -53,10 +60,45 @@ export function HomeView() {
           ${library.continueWatching.map(c => html`<${ContinueCard} key=${c.fileId} c=${c} />`)}
         <//>`}
       ${recent.length > 0 && html`<${Row} title="Recently Added">${recent.map(i => html`<${Poster} key=${i.id} item=${i} />`)}<//>`}
+      ${extras.top && html`<${Row} title="Top Rated">${extras.top.map(i => html`<${Poster} key=${i.id} item=${i} />`)}<//>`}
       ${shows.length > 0 && html`<${Row} title="TV Shows">${az(shows).map(i => html`<${Poster} key=${i.id} item=${i} />`)}<//>`}
       ${movies.length > 0 && html`<${Row} title="Movies">${az(movies).map(i => html`<${Poster} key=${i.id} item=${i} />`)}<//>`}
-      ${genres.map(g => html`<${Row} key=${g} title=${g}>${items.filter(i => i.genres.includes(g)).map(i => html`<${Poster} key=${i.id} item=${i} />`)}<//>`)}
+      ${lower.map(r => html`<${Row} key=${r.title} title=${r.title}>${r.list.map(i => html`<${Poster} key=${i.id} item=${i} />`)}<//>`)}
     </div>`;
+}
+
+/**
+ * More ways to browse, each only when the library has enough to fill it: top rated, films not seen yet,
+ * a director's (or creator's) work, a decade, short films. Returns a list of rows, plus .top for Top Rated.
+ */
+function moreRows(items, movies) {
+  const rows = [];
+  const enough = (list, n = 4) => list.length >= n;
+  const top = items.filter(i => i.rating >= 7).sort((a, b) => b.rating - a.rating).slice(0, 20);
+
+  const unseen = movies.filter(m => !m.progress).sort((a, b) => (b.rating || 0) - (a.rating || 0));
+  if (enough(unseen) && unseen.length < movies.length) rows.push({ title: 'Movies You Haven’t Seen', list: unseen });
+
+  // People with two or more titles in the library, most prolific first.
+  const byPerson = new Map();
+  for (const i of items) for (const d of i.directors || []) byPerson.set(d, [...(byPerson.get(d) || []), i]);
+  const people = [...byPerson.entries()].filter(([, l]) => l.length >= 2).sort((a, b) => b[1].length - a[1].length).slice(0, 4);
+
+  const decades = new Map();
+  for (const i of items) if (i.year) { const d = Math.floor(i.year / 10) * 10; decades.set(d, [...(decades.get(d) || []), i]); }
+  const eras = [...decades.entries()].filter(([, l]) => enough(l, 3)).sort((a, b) => b[1].length - a[1].length).slice(0, 3);
+
+  const short = movies.filter(m => m.runtime && m.runtime <= 100);
+
+  // Interleave the kinds, so consecutive rows feel different.
+  const queue = [
+    ...people.map(([name, list]) => ({ title: `${list.every(i => i.type === 'show') ? 'Created' : 'Directed'} by ${name}`, list: list.sort((a, b) => (b.year || 0) - (a.year || 0)) })),
+  ];
+  eras.forEach(([d, list], k) => queue.splice(k * 2 + 1, 0, { title: `From the ${d}s`, list: list.sort((a, b) => (a.year || 0) - (b.year || 0)) }));
+  if (enough(short)) queue.splice(2, 0, { title: 'Under 100 Minutes', list: short });
+  rows.push(...queue);
+  rows.top = enough(top) ? top : null;
+  return rows;
 }
 
 function Billboard({ item }) {

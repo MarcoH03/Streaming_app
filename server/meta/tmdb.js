@@ -61,7 +61,7 @@ const imageLangs = language => [...new Set([language.split('-')[0], 'en', 'null'
 
 export async function getShow(key, id, language = 'en-US') {
   const api = client(key);
-  const raw = await api(`/tv/${id}`, { language, append_to_response: 'external_ids,images', include_image_language: imageLangs(language) });
+  const raw = await api(`/tv/${id}`, { language, append_to_response: 'external_ids,images,aggregate_credits', include_image_language: imageLangs(language) });
   if (!raw) return null;
   const seasonNums = (raw.seasons || []).map(s => s.season_number);
 
@@ -106,6 +106,7 @@ export async function getShow(key, id, language = 'en-US') {
     backdrop: image(raw.backdrop_path, 'w1280'),
     logo: pickLogo(raw.images, language),
     externals: { imdb: raw.external_ids?.imdb_id || null, tvdb: raw.external_ids?.tvdb_id || null, tmdb: raw.id },
+    credits: showCredits(raw),
     seasons: (raw.seasons || []).map(s => ({
       number: s.season_number, name: s.name, overview: s.overview || '', poster: image(s.poster_path, 'w342'), airDate: s.air_date,
     })),
@@ -124,7 +125,7 @@ export async function getShow(key, id, language = 'en-US') {
 
 export async function getMovie(key, id, language = 'en-US') {
   const api = client(key);
-  const raw = await api(`/movie/${id}`, { language, append_to_response: 'external_ids,images,release_dates', include_image_language: imageLangs(language) });
+  const raw = await api(`/movie/${id}`, { language, append_to_response: 'external_ids,images,release_dates,credits', include_image_language: imageLangs(language) });
   if (!raw) return null;
   let overview = raw.overview;
   if (!overview && !language.startsWith('en')) overview = (await api(`/movie/${id}`, { language: 'en-US' }))?.overview || '';
@@ -146,5 +147,34 @@ export async function getMovie(key, id, language = 'en-US') {
     backdrop: image(raw.backdrop_path, 'w1280'),
     logo: pickLogo(raw.images, language),
     externals: { imdb: raw.imdb_id || raw.external_ids?.imdb_id || null, tmdb: raw.id },
+    credits: movieCredits(raw.credits),
+  };
+}
+
+const person = (p, extra = {}) => ({ name: p.name, photo: image(p.profile_path, 'w185'), ...extra });
+const uniqueBy = (list, key = x => x.name) => list.filter((x, i, a) => a.findIndex(y => key(y) === key(x)) === i);
+
+/** Director(s), writers and the main cast of a movie, from TMDB's credits. */
+export function movieCredits(c) {
+  const crew = c?.crew || [];
+  return {
+    directors: uniqueBy(crew.filter(x => x.job === 'Director')).map(x => person(x)),
+    writers: uniqueBy(crew.filter(x => ['Screenplay', 'Writer', 'Story', 'Novel'].includes(x.job))).slice(0, 4).map(x => ({ name: x.name })),
+    cast: (c?.cast || []).slice().sort((a, b) => (a.order ?? 99) - (b.order ?? 99)).slice(0, 15)
+      .map(x => person(x, { character: x.character || '' })),
+  };
+}
+
+/** A show's creators and main cast (aggregate credits cover every season, not just the latest). */
+export function showCredits(raw) {
+  const agg = raw.aggregate_credits?.cast;
+  const cast = agg?.length
+    ? agg.slice().sort((a, b) => (a.order ?? 999) - (b.order ?? 999) || (b.total_episode_count || 0) - (a.total_episode_count || 0))
+      .map(x => person(x, { character: x.roles?.[0]?.character || '' }))
+    : (raw.credits?.cast || []).map(x => person(x, { character: x.character || '' }));
+  return {
+    directors: uniqueBy(raw.created_by || []).map(x => person(x)), // shown as "Created by"
+    writers: [],
+    cast: cast.slice(0, 15),
   };
 }

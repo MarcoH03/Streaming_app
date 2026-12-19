@@ -4,7 +4,7 @@ import { api } from '../api.js';
 import { playFile, onPlayer } from '../nav.js';
 import { Icon, Spinner, toast, menu, fmtRuntime, fmtTime, langName, channelsLabel } from '../ui.js';
 import { refreshLibrary } from '../store.js';
-import { HeroBackground, TitleArt, openFixMatch } from './common.js';
+import { HeroBackground, TitleArt, openFixMatch, CreditLines, CastRow } from './common.js';
 
 export function MovieView({ id }) {
   const [movie, setMovie] = useState(null);
@@ -41,7 +41,8 @@ export function MovieView({ id }) {
         </div>
         ${movie.tagline && html`<p style="font-style:italic;color:#ddd">${movie.tagline}</p>`}
         ${movie.overview && html`<p class="detail-overview" onClick=${e => e.currentTarget.classList.toggle('open')}>${movie.overview}</p>`}
-        ${movie.genres.length > 0 && html`<div class="genres">${movie.genres.join(' · ')}</div>`}
+        ${movie.genres.length > 0 && html`<div class="genres">${movie.genres.map((g, i) => html`${i ? ' · ' : ''}<a href=${`#/movies?genre=${encodeURIComponent(g)}`}>${g}</a>`)}</div>`}
+        <${CreditLines} item=${movie} />
         <div class="detail-actions">
           <button class="btn btn-play" onClick=${() => playFile(movie.fileId, resume ? p.position : 0)} disabled=${!movie.fileId}>
             <${Icon} name="play" size=${24} /> ${resume ? `Resume · ${fmtTime(p.duration - p.position)} left` : 'Play'}
@@ -59,5 +60,6 @@ export function MovieView({ id }) {
           <button class="btn btn-line btn-small" style="margin-left:8px" onClick=${() => openFixMatch(movie, load)}>Fix Match</button></div>`}
         ${movie.versions.length > 1 && html`<div class="tracks"><b>Versions:</b>${movie.versions.map(v => html`<button class="extra" onClick=${() => playFile(v.fileId, 0)}><${Icon} name="play" size=${16} />${v.height ? `${v.height}p · ` : ''}${v.name}</button>`)}</div>`}
       </div>
-    </section>`;
+    </section>
+    <${CastRow} credits=${movie.credits} />`;
 }

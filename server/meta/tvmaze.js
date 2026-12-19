@@ -27,7 +27,7 @@ export async function lookupShow({ tvdb, imdb }) {
 }
 
 export async function getShow(id) {
-  const raw = await get(`/shows/${id}?embed[]=episodes&embed[]=seasons&embed[]=images`);
+  const raw = await get(`/shows/${id}?embed[]=episodes&embed[]=seasons&embed[]=images&embed[]=cast&embed[]=crew`);
   if (!raw) return null;
   const e = raw._embedded || {};
   const images = e.images || [];
@@ -48,6 +48,7 @@ export async function getShow(id) {
     backdrop: backdrop?.resolutions?.original?.url || banner?.resolutions?.original?.url || null,
     logo: null,
     externals: { imdb: raw.externals?.imdb || null, tvdb: raw.externals?.thetvdb || null, tvmaze: raw.id },
+    credits: tvmazeCredits(e.cast, e.crew),
     seasons: (e.seasons || []).map(s => ({
       number: s.number, name: s.name || `Season ${s.number}`, overview: strip(s.summary), poster: img(s.image), airDate: s.premiereDate,
     })),
@@ -61,5 +62,17 @@ export async function getShow(id) {
       runtime: x.runtime || null,
       rating: x.rating?.average ?? null,
     })),
+  };
+}
+
+/** Creators and main cast from TVmaze's cast & crew lists. */
+export function tvmazeCredits(cast = [], crew = []) {
+  const seen = new Set();
+  const once = name => !seen.has(name) && seen.add(name);
+  return {
+    directors: crew.filter(c => c.type === 'Creator').map(c => ({ name: c.person?.name, photo: img(c.person?.image) })).filter(c => c.name),
+    writers: [],
+    cast: cast.filter(c => c.person?.name && once(c.person.name)).slice(0, 15)
+      .map(c => ({ name: c.person.name, photo: img(c.person.image) || img(c.character?.image), character: c.character?.name || '' })),
   };
 }
